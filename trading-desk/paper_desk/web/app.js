@@ -26,6 +26,8 @@ const S = {
   curve: [],
   state: null,
   candles: [],
+  auto: null,
+  autoBusy: false,
   submitting: false,
   refreshing: false,
   lastError: "",
@@ -255,6 +257,8 @@ function bindEvents() {
     if (button) cancelOrder(button.dataset.cancelOrder, button);
   });
 
+  $("#autoToggle").addEventListener("click", toggleAuto);
+
   $("#mobileTradeBar").addEventListener("click", (event) => {
     const side = event.target.closest("[data-mobile-side]");
     if (side) openTicketSheet(side.dataset.mobileSide);
@@ -289,6 +293,7 @@ function applyState(data) {
   S.fills = Array.isArray(data.fills) ? data.fills : [];
   S.journal = Array.isArray(data.journal) ? data.journal : [];
   S.curve = Array.isArray(data.equity_curve) ? data.equity_curve : [];
+  S.auto = data.auto || null;
   S.markets = data.markets || {};
   if (!S.markets[S.coin]) {
     const first = Object.keys(S.markets)[0];
@@ -353,6 +358,7 @@ function renderAll() {
   renderJournal();
   renderTicket();
   renderPulse();
+  renderAuto();
   renderMobileBar();
   $("#lastUpdated").textContent = fmtClock(S.state?.as_of);
 }
@@ -572,6 +578,57 @@ function updateTicketSummary() {
   $("#availableTicket").textContent = account ? fmtUsd(available, 0) : "—";
   $("#estMargin").classList.toggle("warn", valid && notional > available + 0.01);
   $("#submitBtn").disabled = !market || S.submitting || !valid || !validPrice;
+}
+
+function fmtAutoAction(action) {
+  if (!action) return "—";
+  const side = action.side === "long" ? "LONG" : "SHORT";
+  return `${side} ${action.coin} · ${fmtUsd(action.notional, 0)} @ ${fmtPrice(action.price)}`;
+}
+
+function renderAuto() {
+  const auto = S.auto;
+  const running = Boolean(auto?.enabled);
+  const toggle = $("#autoToggle");
+  toggle.classList.toggle("active", running);
+  toggle.setAttribute("aria-checked", String(running));
+  toggle.disabled = S.autoBusy;
+  $("#autoStatusRow").classList.toggle("running", running);
+  $("#autoStatus").textContent = running ? "RUNNING" : "PAUSED";
+  $("#autoPair").textContent = auto ? `${auto.coin} · ${auto.interval} · ${auto.leverage || 3}x` : "BTC · 1m · 3x";
+  $("#autoAction").textContent = fmtAutoAction(auto?.last_action);
+  $("#autoSignal").textContent = auto?.last_signal ? auto.last_signal.toUpperCase() : "—";
+  const error = auto?.last_error;
+  $("#autoError").hidden = !error;
+  $("#autoError").textContent = error || "";
+}
+
+async function toggleAuto() {
+  if (S.autoBusy) return;
+  const enabled = !S.auto?.enabled;
+  S.autoBusy = true;
+  renderAuto();
+  try {
+    const data = await api("/api/auto", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled, coin: S.coin, interval: "1m" }),
+    });
+    S.auto = data.auto || S.auto;
+    if (data.state) applyState(data.state);
+    showToast(
+      enabled
+        ? `Auto desk running on ${S.auto?.coin || S.coin} · full 3x paper size.`
+        : "Auto desk paused. Existing positions stay open.",
+      "success"
+    );
+    refreshState();
+  } catch (error) {
+    showToast(error.message, "error");
+  } finally {
+    S.autoBusy = false;
+    renderAuto();
+  }
 }
 
 function renderPulse() {

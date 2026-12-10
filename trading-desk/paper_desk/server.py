@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from paper_desk.auto import AutoTrader  # noqa: E402
 from paper_desk.engine import PaperEngine, PaperError  # noqa: E402
 from paper_desk.market import HyperliquidMarket, MarketError  # noqa: E402
 
@@ -40,6 +41,7 @@ class PaperHTTPServer(ThreadingHTTPServer):
         super().__init__(address, handler)
         self.engine = engine
         self.market = market
+        self.auto: AutoTrader | None = None
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -135,6 +137,15 @@ class Handler(BaseHTTPRequestHandler):
                 state["write_path"] = "none"
                 self._json(state)
                 return
+            if path == "/api/auto":
+                self._json(
+                    {
+                        "ok": True,
+                        "auto": self.server.engine.auto_config(),
+                        "limits": {"max_leverage": 3.0, "stop_bps": 15.0},
+                    }
+                )
+                return
             if path == "/api/journal.csv":
                 body = self.server.engine.daily_pnl_csv().encode("utf-8")
                 self._raw(
@@ -215,6 +226,16 @@ class Handler(BaseHTTPRequestHandler):
                 result = self.server.engine.close_position(payload.get("coin", ""))
                 result["state"] = self._state()
                 self._json({"ok": True, **result})
+                return
+            if path == "/api/auto":
+                auto = self.server.engine.set_auto(
+                    bool(payload.get("enabled")),
+                    coin=payload.get("coin"),
+                    interval=payload.get("interval"),
+                )
+                if self.server.auto:
+                    self.server.auto.wake()
+                self._json({"ok": True, "auto": auto, "state": self._state()})
                 return
             if path == "/api/reset":
                 if payload.get("confirm") != "reset":
@@ -300,6 +321,9 @@ def main(argv: list[str] | None = None) -> int:
         feed = f"public /info unavailable: {exc}"
     engine = PaperEngine(Path(args.state), market)
     server = PaperHTTPServer((args.host, args.port), Handler, engine, market)
+    auto = AutoTrader(engine, market)
+    server.auto = auto
+    auto.start()
     url = f"http://{args.host}:{args.port}"
     print("HYPERGROK PAPER DESK", flush=True)
     print("simulated fills · no key · no exchange writes", flush=True)
@@ -311,6 +335,7 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\nstopped")
     finally:
+        auto.stop()
         server.server_close()
     return 0
 

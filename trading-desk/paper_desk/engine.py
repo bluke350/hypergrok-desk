@@ -25,6 +25,9 @@ MAX_POSITIONS = 3
 STARTING_EQUITY = 10_000.0
 STATE_VERSION = 1
 MIN_NOTIONAL = 10.0
+AUTO_INTERVALS = {"1m", "5m", "15m"}
+AUTO_STOP_BPS = 15.0
+AUTO_TAKE_BPS = 45.0
 
 
 class PaperError(ValueError):
@@ -76,6 +79,16 @@ class PaperEngine:
             "positions": {},
             "fills": [],
             "orders": [],
+            "auto": {
+                "enabled": False,
+                "coin": "BTC",
+                "interval": "1m",
+                "leverage": MAX_LEVERAGE,
+                "last_run": None,
+                "last_signal": None,
+                "last_action": None,
+                "last_error": None,
+            },
             "equity_curve": [{"t": now, "v": self.starting_equity}],
         }
 
@@ -95,6 +108,15 @@ class PaperEngine:
                 return None
             for order in state["orders"]:
                 order.setdefault("status", "working")
+            auto = state.setdefault("auto", {})
+            auto.setdefault("enabled", False)
+            auto.setdefault("coin", "BTC")
+            auto.setdefault("interval", "1m")
+            auto.setdefault("leverage", MAX_LEVERAGE)
+            auto.setdefault("last_run", None)
+            auto.setdefault("last_signal", None)
+            auto.setdefault("last_action", None)
+            auto.setdefault("last_error", None)
             return state
         except (OSError, json.JSONDecodeError, TypeError):
             return None
@@ -791,6 +813,7 @@ class PaperEngine:
                 "markets": snapshot,
                 "positions": positions,
                 "orders": orders,
+                "auto": dict(self._state["auto"]),
                 "fills": list(reversed(self._state["fills"][-50:])),
                 "journal": self.daily_pnl(),
                 "equity_curve": list(self._state["equity_curve"]),
@@ -801,6 +824,46 @@ class PaperEngine:
                     "min_notional": MIN_NOTIONAL,
                 },
             }
+
+    def auto_config(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._state["auto"])
+
+    def set_auto(
+        self,
+        enabled: bool,
+        *,
+        coin: str | None = None,
+        interval: str | None = None,
+    ) -> dict[str, Any]:
+        with self._lock:
+            auto = self._state["auto"]
+            if coin is not None:
+                coin = str(coin).upper().strip()
+                if coin not in self.allowed_coins:
+                    raise PaperError(f"{coin} is outside the paper desk's allowed markets")
+                auto["coin"] = coin
+            if interval is not None:
+                interval = str(interval).lower().strip()
+                if interval not in AUTO_INTERVALS:
+                    raise PaperError(f"auto interval must be one of {', '.join(sorted(AUTO_INTERVALS))}")
+                auto["interval"] = interval
+            auto["enabled"] = bool(enabled)
+            auto["leverage"] = MAX_LEVERAGE
+            auto["last_error"] = None
+            self._state["updated_at"] = _utc(self.clock())
+            self._save()
+            return dict(auto)
+
+    def update_auto(self, **fields: Any) -> dict[str, Any]:
+        allowed = {"last_run", "last_signal", "last_action", "last_error"}
+        with self._lock:
+            auto = self._state["auto"]
+            for key, value in fields.items():
+                if key in allowed:
+                    auto[key] = value
+            self._save()
+            return dict(auto)
 
     def reset(self) -> None:
         with self._lock:

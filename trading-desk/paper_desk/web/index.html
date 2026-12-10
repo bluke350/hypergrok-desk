@@ -311,6 +311,29 @@
           </form>
         </section>
 
+        <section class="panel auto-panel">
+          <div class="auto-head">
+            <div>
+              <h2>Auto desk <span class="auto-badge">PAPER</span></h2>
+              <p>EMA 9/21 · server-side · 1m</p>
+            </div>
+            <button class="auto-switch" id="autoToggle" type="button" role="switch" aria-checked="false" aria-label="Run auto desk">
+              <span></span>
+            </button>
+          </div>
+          <div class="auto-status" id="autoStatusRow">
+            <span class="auto-dot"></span>
+            <strong id="autoStatus">PAUSED</strong>
+            <span id="autoPair">BTC · 1m · 3x</span>
+          </div>
+          <div class="auto-rows">
+            <div class="auto-row"><span>Last action</span><strong id="autoAction">—</strong></div>
+            <div class="auto-row"><span>Signal</span><strong id="autoSignal">—</strong></div>
+          </div>
+          <p class="auto-error" id="autoError" hidden></p>
+          <p class="auto-note">Runs while this server is up, even with the page closed. Uses all available paper buying power at the 3x cap and a 0.15% stop. No key, no exchange writes.</p>
+        </section>
+
         <section class="panel pulse-panel">
           <div class="panel-heading">
             <div>
