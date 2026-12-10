@@ -21,8 +21,10 @@ from pathlib import Path
 
 DEFAULT_WORKFLOW = Path(".github/workflows/desk-checks.yml")
 DEFAULT_BADGE_WORKFLOW = Path(".github/workflows/badge-check.yml")
+DEFAULT_WORKFLOWS = (DEFAULT_WORKFLOW, DEFAULT_BADGE_WORKFLOW)
 API = "https://api.github.com"
 TIMEOUT = 20
+SUMMARY_TITLE = "## branch protection contract"
 
 
 def parse_job_names(text: str) -> list[str]:
@@ -91,6 +93,67 @@ def protection_state(payload: dict) -> tuple[set[str], bool | None, bool | None]
     )
 
 
+def flag(value: bool | None) -> str:
+    if value is True:
+        return "true"
+    if value is False:
+        return "false"
+    return "unknown"
+
+
+def md_cell(value: object) -> str:
+    return " ".join(str(value).split()).replace("|", "\\|")
+
+
+def contract_summary(
+    *,
+    passed: bool,
+    required: set[str],
+    strict: bool | None,
+    enforce_admins: bool | None,
+    missing: list[str],
+    extra: list[str],
+) -> str:
+    """Render the contract verdict as the markdown written to the job summary."""
+    lines = [
+        SUMMARY_TITLE,
+        "",
+        f"Result: **{'PASS' if passed else 'FAIL'}**",
+        "",
+        "| Field | Value |",
+        "| --- | --- |",
+        f"| Required checks | {len(required)} |",
+        f"| strict | {flag(strict)} |",
+        f"| enforce_admins | {flag(enforce_admins)} |",
+    ]
+    if missing:
+        lines.append(
+            f"| Required but not a workflow job | {md_cell(', '.join(missing))} |"
+        )
+    if extra:
+        lines.append(
+            f"| Workflow job but not required | {md_cell(', '.join(extra))} |"
+        )
+    lines.append("")
+    return "\n".join(lines)
+
+
+def failure_summary(reason: str) -> str:
+    return f"{SUMMARY_TITLE}\n\nResult: **FAIL**\n\n{reason}\n"
+
+
+def write_summary(markdown: str, path: str | None = None) -> None:
+    """Append the verdict to the job summary; do nothing when there is no summary file."""
+    destination = path or os.environ.get("GITHUB_STEP_SUMMARY")
+    if not destination:
+        return
+    try:
+        with open(destination, "a", encoding="utf-8") as handle:
+            handle.write(markdown.rstrip() + "\n")
+    except OSError as exc:
+        print(f"warning: cannot write the job summary: {exc}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
@@ -100,8 +163,13 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         help=(
             "workflow file to read job names from; repeat for each. Defaults to "
-            f"{DEFAULT_WORKFLOW} and {DEFAULT_BADGE_WORKFLOW}"
+            + " and ".join(str(path) for path in DEFAULT_WORKFLOWS)
         ),
+    )
+    parser.add_argument(
+        "--summary",
+        default=os.environ.get("GITHUB_STEP_SUMMARY"),
+        help="append the contract verdict to this file (default: GITHUB_STEP_SUMMARY)",
     )
     args = parser.parse_args(argv)
     if not args.repo:
@@ -109,28 +177,33 @@ def main(argv: list[str] | None = None) -> int:
 
     token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
     if not token:
-        print(
-            "FAIL: GH_TOKEN is not set. The default GITHUB_TOKEN cannot read branch protection.",
-            file=sys.stderr,
-        )
+        reason = "GH_TOKEN is not set; the default GITHUB_TOKEN cannot read branch protection."
+        print(f"FAIL: {reason}", file=sys.stderr)
+        write_summary(failure_summary(reason), args.summary)
         return 2
 
-    workflows = args.workflow or [str(DEFAULT_WORKFLOW), str(DEFAULT_BADGE_WORKFLOW)]
+    workflows = args.workflow or [str(path) for path in DEFAULT_WORKFLOWS]
     jobs: list[str] = []
     for value in workflows:
         workflow = Path(value)
         try:
             names = parse_job_names(workflow.read_text(encoding="utf-8"))
         except OSError as exc:
-            print(f"FAIL: cannot read {workflow}: {exc}", file=sys.stderr)
+            reason = f"cannot read {workflow}: {exc}"
+            print(f"FAIL: {reason}", file=sys.stderr)
+            write_summary(failure_summary(reason), args.summary)
             return 2
         if not names:
-            print(f"FAIL: no job names found in {workflow}", file=sys.stderr)
+            reason = f"no job names found in {workflow}"
+            print(f"FAIL: {reason}", file=sys.stderr)
+            write_summary(failure_summary(reason), args.summary)
             return 2
         jobs.extend(names)
     duplicates = sorted({name for name in jobs if jobs.count(name) > 1})
     if duplicates:
-        print(f"FAIL: duplicate job names across workflows: {duplicates}", file=sys.stderr)
+        reason = f"duplicate job names across workflows: {duplicates}"
+        print(f"FAIL: {reason}", file=sys.stderr)
+        write_summary(failure_summary(reason), args.summary)
         return 2
 
     url = f"{API}/repos/{args.repo}/branches/{args.branch}/protection"
@@ -139,17 +212,22 @@ def main(argv: list[str] | None = None) -> int:
     except urllib.error.HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="replace")[:500]
         print(f"FAIL: GitHub returned HTTP {exc.code} for {url}", file=sys.stderr)
+        reason = f"GitHub returned HTTP {exc.code} for `{url}`."
         if exc.code == 403:
-            print("The token needs Administration: read for this repository.", file=sys.stderr)
+            hint = "The token needs Administration: read for this repository."
+            print(hint, file=sys.stderr)
+            reason += f" {hint}"
         elif exc.code == 404:
-            print(
-                "The branch is not protected, or the token lacks Administration: read.",
-                file=sys.stderr,
-            )
+            hint = "The branch is not protected, or the token lacks Administration: read."
+            print(hint, file=sys.stderr)
+            reason += f" {hint}"
         print(detail, file=sys.stderr)
+        write_summary(failure_summary(reason), args.summary)
         return 1
     except (OSError, urllib.error.URLError) as exc:
-        print(f"FAIL: cannot read branch protection: {exc}", file=sys.stderr)
+        reason = f"cannot read branch protection: {exc}"
+        print(f"FAIL: {reason}", file=sys.stderr)
+        write_summary(failure_summary(reason), args.summary)
         return 1
 
     required, strict, enforce_admins = protection_state(payload)
@@ -189,6 +267,17 @@ def main(argv: list[str] | None = None) -> int:
             "FAIL: enforce_admins is off; administrators can bypass the required checks",
             file=sys.stderr,
         )
+    write_summary(
+        contract_summary(
+            passed=not failed,
+            required=required,
+            strict=strict,
+            enforce_admins=enforce_admins,
+            missing=missing,
+            extra=extra,
+        ),
+        args.summary,
+    )
     if failed:
         print("::error::branch protection does not match the required contract", file=sys.stderr)
         return 1

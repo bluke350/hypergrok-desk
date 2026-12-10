@@ -148,12 +148,24 @@ def weekly(
     pr_url: str = "",
     outcome: str = "",
     job_status: str = "",
+    approval_outcome: str = "",
 ) -> list[str]:
     lines = ["## weekly review", ""]
     lines += [f"Week: **{cell(week.strip() or 'unknown')}**", ""]
     outcome = outcome or "unknown"
-    if outcome != "success" or (job_status and job_status != "success"):
-        reason = outcome if outcome != "success" else job_status
+    approval_outcome = approval_outcome.strip()
+    approval_failed = approval_outcome in {"failure", "cancelled"}
+    if (
+        outcome != "success"
+        or (job_status and job_status != "success")
+        or approval_failed
+    ):
+        if outcome != "success":
+            reason = outcome
+        elif job_status and job_status != "success":
+            reason = job_status
+        else:
+            reason = f"review PR approval {approval_outcome}"
         lines += [
             f"Result: **FAIL** (`{reason}`)",
             "",
@@ -179,6 +191,7 @@ def weekly(
     if pr_number:
         target = f"[#{cell(pr_number)}]({pr_url})" if pr_url else f"#{cell(pr_number)}"
         lines.append(f"| Review PR | {target} |")
+    lines.append(f"| Review PR approval | {cell(approval_outcome or 'not reported')} |")
     lines.append("")
     return lines
 
@@ -201,6 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     weekly_parser.add_argument("--pr-url", default="")
     weekly_parser.add_argument("--outcome", default="")
     weekly_parser.add_argument("--job-status", default="")
+    weekly_parser.add_argument("--approval-outcome", default="")
     for sub in (desk_parser, preflight_parser, weekly_parser):
         sub.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY"))
     args = parser.parse_args(argv)
@@ -220,6 +234,7 @@ def main(argv: list[str] | None = None) -> int:
             pr_url=args.pr_url,
             outcome=args.outcome,
             job_status=args.job_status,
+            approval_outcome=args.approval_outcome,
         )
     write_summary(lines, args.summary_file)
     print(f"wrote {args.mode} summary to {args.summary_file}")

@@ -56,4 +56,5 @@ jobs:
         run: |
           python3 trading-desk/tools/assert_required_checks.py --repo "$GITHUB_REPOSITORY" --branch main \
             --workflow .github/workflows/desk-checks.yml \
-            --workflow .github/workflows/badge-check.yml
+            --workflow .github/workflows/badge-check.yml \
+            --summary "$GITHUB_STEP_SUMMARY"

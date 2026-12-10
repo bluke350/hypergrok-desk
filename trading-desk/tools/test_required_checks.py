@@ -162,6 +162,59 @@ class ProtectionStateTests(unittest.TestCase):
         self.assertIsNone(admins)
 
 
+class SummaryTests(unittest.TestCase):
+    def test_pass_summary_records_the_contract(self) -> None:
+        text = assert_required_checks.contract_summary(
+            passed=True,
+            required=set(CONTEXTS),
+            strict=True,
+            enforce_admins=True,
+            missing=[],
+            extra=[],
+        )
+        self.assertIn("## branch protection contract", text)
+        self.assertIn("Result: **PASS**", text)
+        self.assertIn("| Required checks | 2 |", text)
+        self.assertIn("| strict | true |", text)
+        self.assertIn("| enforce_admins | true |", text)
+
+    def test_fail_summary_reports_unknown_flags_and_mismatches(self) -> None:
+        text = assert_required_checks.contract_summary(
+            passed=False,
+            required={"old name"},
+            strict=False,
+            enforce_admins=None,
+            missing=["old name"],
+            extra=["desk checks"],
+        )
+        self.assertIn("Result: **FAIL**", text)
+        self.assertIn("| strict | false |", text)
+        self.assertIn("| enforce_admins | unknown |", text)
+        self.assertIn("Required but not a workflow job | old name", text)
+        self.assertIn("Workflow job but not required | desk checks", text)
+
+    def test_write_summary_appends_when_a_path_is_given(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "summary.md"
+            path.write_text("first\n", encoding="utf-8")
+            assert_required_checks.write_summary("second", str(path))
+            assert_required_checks.write_summary("third", str(path))
+            self.assertEqual(
+                path.read_text(encoding="utf-8"), "first\nsecond\nthird\n"
+            )
+
+    def test_write_summary_defaults_to_the_github_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "summary.md"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(path)}):
+                assert_required_checks.write_summary("from env")
+            self.assertIn("from env", path.read_text(encoding="utf-8"))
+
+    def test_write_summary_does_nothing_without_a_path(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            assert_required_checks.write_summary("ignored")
+
+
 class ApiGetTests(unittest.TestCase):
     def test_sends_bearer_token_and_api_version(self) -> None:
         response = io.BytesIO(b'{"contexts": ["desk checks"]}')
@@ -196,15 +249,23 @@ class MainTests(unittest.TestCase):
         self,
         payload: object = MATCHING,
         workflows: list[Path] | None = None,
+        extra: list[str] | None = None,
+        api_error: Exception | None = None,
     ) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         argv = ["--repo", "bluke350/hypergrok-desk", "--branch", "main"]
         for workflow in workflows or [self.workflow]:
             argv += ["--workflow", str(workflow)]
-        env = {"GH_TOKEN": "test-token"}
-        with mock.patch.dict(os.environ, env, clear=False), mock.patch.object(
-            assert_required_checks, "api_get", return_value=payload
-        ):
+        argv += extra or []
+        env = {"GH_TOKEN": "test-token", "GITHUB_STEP_SUMMARY": ""}
+        patcher = (
+            mock.patch.object(assert_required_checks, "api_get", side_effect=api_error)
+            if api_error
+            else mock.patch.object(
+                assert_required_checks, "api_get", return_value=payload
+            )
+        )
+        with mock.patch.dict(os.environ, env, clear=False), patcher:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
                 code = assert_required_checks.main(argv)
         return code, out.getvalue(), err.getvalue()
@@ -410,7 +471,41 @@ class MainTests(unittest.TestCase):
         code, _out, err = self.run_main(workflows=[self.workflow, badge])
         self.assertEqual(code, 2)
         self.assertIn("duplicate job names", err)
+
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class RequiredWorkflowTriggerTests(unittest.TestCase):
+    """Every workflow whose jobs are required checks must run on every pull request.
+
+    A `pull_request` filter leaves unrelated PRs waiting forever for a required context
+    GitHub never reports, because the check is not triggered.
+    """
+
+    def test_the_default_workflow_list_is_the_required_set(self) -> None:
+        self.assertEqual(
+            assert_required_checks.DEFAULT_WORKFLOWS,
+            (
+                Path(".github/workflows/desk-checks.yml"),
+                Path(".github/workflows/badge-check.yml"),
+            ),
+        )
+
+    def test_every_required_workflow_runs_on_every_pull_request(self) -> None:
+        for relative in assert_required_checks.DEFAULT_WORKFLOWS:
+            workflow = REPO_ROOT / relative
+            with self.subTest(workflow=str(relative)):
+                keys = pull_request_keys(workflow.read_text(encoding="utf-8"))
+                self.assertIsNotNone(
+                    keys, f"{relative} must run on every pull request"
+                )
+                self.assertEqual(
+                    keys,
+                    [],
+                    f"{relative} filters pull_request runs with {keys}; a required "
+                    "check must report on every PR",
+                )
 
 
 def pull_request_keys(text: str) -> list[str] | None:
@@ -439,14 +534,7 @@ def pull_request_keys(text: str) -> list[str] | None:
     return keys if in_pr else None
 
 
-class BadgeWorkflowTriggerTests(unittest.TestCase):
-    def test_badge_workflow_still_runs_on_pull_request_without_paths(self) -> None:
-        workflow = REPO_ROOT / ".github/workflows/badge-check.yml"
-        keys = pull_request_keys(workflow.read_text(encoding="utf-8"))
-        self.assertIsNotNone(keys, "badge-check.yml must run on every pull request")
-        self.assertNotIn("paths", keys)
-        self.assertNotIn("paths-ignore", keys)
-
+class PullRequestTriggerParserTests(unittest.TestCase):
     def test_parser_flags_a_pull_request_path_filter(self) -> None:
         text = (
             "on:\n  push:\n    paths: [README.md]\n"

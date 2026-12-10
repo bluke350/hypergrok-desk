@@ -105,8 +105,9 @@ Run the workflow manually with **Run workflow** and an optional `week` input
 (`YYYY-Www`, for example `2026-W50`) to regenerate that week's review. An invalid ISO
 week fails the run; a week with no journal entries is skipped. The manual run uses the
 same branch and approval path as the scheduled run. Every run writes a summary to the
-run page with the week, journal entry count, review file and review PR link; it reports
-FAIL if the review step or the follow-up approval fails, and SKIPPED for a quiet week.
+run page with the week, journal entry count, review file, review PR link and the review
+PR approval outcome; it reports FAIL if the review step or the follow-up approval fails,
+and SKIPPED for a quiet week.
 
 ## CI status
 
@@ -120,14 +121,17 @@ The badges at the top link to the desk and weekly-review workflows:
 - `README badges` checks that the badge URLs in this README return SVG images and runs
   the checker's own offline tests (`tools/test_badges.py`). It runs on every pull request
   (a required check must report on every PR, not only README changes), on `main` when the
-  README or badge tooling changes, and weekly. A preflight test fails if this workflow ever
-  regains a `pull_request` path filter.
+  README or badge tooling changes, and weekly. A preflight test fails if any required
+  workflow stops running on every pull request, for example by regaining a `pull_request`
+  path filter.
 - `branch protection contract` compares the required checks, `strict` and `enforce_admins`
-  on `main` with the job names in the desk-check and badge workflows. It needs a read-only
+  on `main` with the job names in the desk-check and badge workflows and writes its PASS or
+  FAIL verdict and the differing names to the job summary. It needs a read-only
   Administration token; see below.
 
-The desk-check jobs and the weekly review write a summary to the run page; the desk checks
-name the failing check and its output tail when something goes wrong.
+The desk-check jobs, the weekly review and the branch-protection contract write a summary
+to the run page; the desk checks name the failing check and its output tail when something
+goes wrong.
 
 `main` requires three checks on every pull request — both desk-check jobs and
 `README badge URLs` — and requires the branch to be up to date before merging;
