@@ -16,6 +16,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -44,10 +45,26 @@ jobs:
     runs-on: ubuntu-latest
 """
 
-MATCHING = {
-    "contexts": ["pinned release + desk checks", "gate, block and journal preflight"],
-    "checks": [],
-}
+CONTEXTS = ["pinned release + desk checks", "gate, block and journal preflight"]
+
+
+def protection(
+    contexts: list[str] | None = None,
+    strict: bool = True,
+    enforce_admins: bool = True,
+    checks: list[dict] | None = None,
+) -> dict:
+    return {
+        "required_status_checks": {
+            "strict": strict,
+            "contexts": CONTEXTS if contexts is None else contexts,
+            "checks": checks or [],
+        },
+        "enforce_admins": {"enabled": enforce_admins},
+    }
+
+
+MATCHING = protection()
 
 
 class ParseJobNamesTests(unittest.TestCase):
@@ -114,6 +131,37 @@ class RequiredContextsTests(unittest.TestCase):
         )
 
 
+class ProtectionStateTests(unittest.TestCase):
+    def test_reads_nested_contexts_and_boolean_flags(self) -> None:
+        contexts, strict, admins = assert_required_checks.protection_state(MATCHING)
+        self.assertEqual(contexts, set(CONTEXTS))
+        self.assertIs(strict, True)
+        self.assertIs(admins, True)
+
+    def test_missing_payload_fields_are_unknown(self) -> None:
+        contexts, strict, admins = assert_required_checks.protection_state({})
+        self.assertEqual(contexts, set())
+        self.assertIsNone(strict)
+        self.assertIsNone(admins)
+
+    def test_non_boolean_flags_are_unknown(self) -> None:
+        payload = {
+            "required_status_checks": {"strict": "true"},
+            "enforce_admins": {"enabled": 1},
+        }
+        _contexts, strict, admins = assert_required_checks.protection_state(payload)
+        self.assertIsNone(strict)
+        self.assertIsNone(admins)
+
+    def test_legacy_top_level_contexts_are_not_trusted(self) -> None:
+        contexts, strict, admins = assert_required_checks.protection_state(
+            {"contexts": ["desk checks"], "checks": []}
+        )
+        self.assertEqual(contexts, set())
+        self.assertIsNone(strict)
+        self.assertIsNone(admins)
+
+
 class ApiGetTests(unittest.TestCase):
     def test_sends_bearer_token_and_api_version(self) -> None:
         response = io.BytesIO(b'{"contexts": ["desk checks"]}')
@@ -168,8 +216,27 @@ class MainTests(unittest.TestCase):
         self.assertIn("pinned release + desk checks", out)
         self.assertIn("gate, block and journal preflight", out)
 
+    def test_non_strict_branch_fails(self) -> None:
+        code, out, err = self.run_main(protection(strict=False))
+        self.assertEqual(code, 1)
+        self.assertIn("required status checks are not strict", err)
+        self.assertIn("strict: False", out)
+
+    def test_enforce_admins_off_fails(self) -> None:
+        code, out, err = self.run_main(protection(enforce_admins=False))
+        self.assertEqual(code, 1)
+        self.assertIn("enforce_admins is off", err)
+        self.assertIn("enforce_admins: False", out)
+
+    def test_missing_enforce_admins_fails(self) -> None:
+        payload = protection()
+        payload.pop("enforce_admins")
+        code, _out, err = self.run_main(payload)
+        self.assertEqual(code, 1)
+        self.assertIn("enforce_admins is off", err)
+
     def test_missing_required_check_fails(self) -> None:
-        payload = {"contexts": ["pinned release + desk checks", "old name"]}
+        payload = protection(["pinned release + desk checks", "old name"])
         code, out, err = self.run_main(payload)
         self.assertEqual(code, 1)
         self.assertIn("required but not a workflow job: old name", err)
@@ -177,7 +244,7 @@ class MainTests(unittest.TestCase):
         self.assertIn("branch-protection required checks", out)
 
     def test_extra_workflow_job_fails(self) -> None:
-        payload = {"contexts": ["pinned release + desk checks"]}
+        payload = protection(["pinned release + desk checks"])
         code, _out, err = self.run_main(payload)
         self.assertEqual(code, 1)
         self.assertIn(
@@ -185,7 +252,7 @@ class MainTests(unittest.TestCase):
         )
 
     def test_check_entries_are_compared_too(self) -> None:
-        payload = {"contexts": [], "checks": [{"context": "desk checks"}]}
+        payload = protection([], checks=[{"context": "desk checks"}])
         code, _out, err = self.run_main(payload)
         self.assertEqual(code, 1)
         self.assertIn("required but not a workflow job: desk checks", err)
@@ -322,13 +389,7 @@ class MainTests(unittest.TestCase):
         badge.write_text(
             "jobs:\n  badge-urls:\n    name: README badge URLs\n", encoding="utf-8"
         )
-        payload = {
-            "contexts": [
-                "pinned release + desk checks",
-                "gate, block and journal preflight",
-                "README badge URLs",
-            ]
-        }
+        payload = protection(CONTEXTS + ["README badge URLs"])
         code, out, err = self.run_main(payload, workflows=[self.workflow, badge])
         self.assertEqual(code, 0, err)
         self.assertIn("PASS: 3 required check(s) match", out)
@@ -349,6 +410,59 @@ class MainTests(unittest.TestCase):
         code, _out, err = self.run_main(workflows=[self.workflow, badge])
         self.assertEqual(code, 2)
         self.assertIn("duplicate job names", err)
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+def pull_request_keys(text: str) -> list[str] | None:
+    """Return the keys under on.pull_request, or None when PR runs are not configured."""
+    in_on = False
+    in_pr = False
+    keys: list[str] = []
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if re.match(r"^[\"']?on[\"']?:\s*$", line):
+            in_on = True
+            continue
+        if not in_on:
+            continue
+        if re.match(r"^\S", line):
+            break
+        if re.match(r"^  pull_request:\s*$", line):
+            in_pr = True
+            continue
+        if in_pr:
+            match = re.match(r"^    ([A-Za-z0-9_-]+):", line)
+            if match:
+                keys.append(match.group(1))
+            elif re.match(r"^  \S", line):
+                break
+    return keys if in_pr else None
+
+
+class BadgeWorkflowTriggerTests(unittest.TestCase):
+    def test_badge_workflow_still_runs_on_pull_request_without_paths(self) -> None:
+        workflow = REPO_ROOT / ".github/workflows/badge-check.yml"
+        keys = pull_request_keys(workflow.read_text(encoding="utf-8"))
+        self.assertIsNotNone(keys, "badge-check.yml must run on every pull request")
+        self.assertNotIn("paths", keys)
+        self.assertNotIn("paths-ignore", keys)
+
+    def test_parser_flags_a_pull_request_path_filter(self) -> None:
+        text = (
+            "on:\n  push:\n    paths: [README.md]\n"
+            "  pull_request:\n    paths:\n      - README.md\n"
+        )
+        self.assertEqual(pull_request_keys(text), ["paths"])
+
+    def test_parser_returns_none_without_pull_request(self) -> None:
+        self.assertIsNone(pull_request_keys("on:\n  push:\n    branches: [main]\n"))
+
+    def test_parser_reads_other_pull_request_keys(self) -> None:
+        text = "on:\n  pull_request:\n    types: [opened]\n  schedule:\n"
+        self.assertEqual(pull_request_keys(text), ["types"])
+
+    def test_parser_handles_a_quoted_on_key(self) -> None:
+        self.assertEqual(pull_request_keys('"on":\n  pull_request:\n'), [])
 
 
 if __name__ == "__main__":

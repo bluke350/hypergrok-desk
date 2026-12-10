@@ -249,6 +249,61 @@ class PreflightSummaryTests(unittest.TestCase):
         self.assertNotIn("- Ran", text)
 
 
+class WeeklySummaryTests(unittest.TestCase):
+    def test_success_lists_week_entries_review_and_pull_request(self) -> None:
+        text = "\n".join(
+            ci_summary.weekly(
+                week="2026-W50",
+                entries="7",
+                review="trading-desk/reviews/2026-W50.md",
+                has_entries="true",
+                pr_number="12",
+                pr_url="https://github.com/bluke350/hypergrok-desk/pull/12",
+                outcome="success",
+            )
+        )
+        self.assertIn("## weekly review", text)
+        self.assertIn("Week: **2026-W50**", text)
+        self.assertIn("Result: **PASS** (`success`)", text)
+        self.assertIn("| Journal entries | 7 |", text)
+        self.assertIn("| Review file | trading-desk/reviews/2026-W50.md |", text)
+        self.assertIn("[#12](https://github.com/bluke350/hypergrok-desk/pull/12)", text)
+
+    def test_no_entries_is_skipped_not_failed(self) -> None:
+        text = "\n".join(
+            ci_summary.weekly(
+                week="2026-W50", entries="0", has_entries="false", outcome="success"
+            )
+        )
+        self.assertIn("Result: **SKIPPED** (no journal entries)", text)
+        self.assertNotIn("FAIL", text)
+
+    def test_step_failure_fails_even_with_entries(self) -> None:
+        text = "\n".join(
+            ci_summary.weekly(
+                week="2026-W50", entries="3", has_entries="true", outcome="failure"
+            )
+        )
+        self.assertIn("Result: **FAIL** (`failure`)", text)
+
+    def test_failed_follow_up_step_fails(self) -> None:
+        text = "\n".join(
+            ci_summary.weekly(
+                week="2026-W50", has_entries="true", outcome="success", job_status="failure"
+            )
+        )
+        self.assertIn("Result: **FAIL** (`failure`)", text)
+
+    def test_missing_outputs_still_render(self) -> None:
+        text = "\n".join(ci_summary.weekly())
+        self.assertIn("Week: **unknown**", text)
+        self.assertIn("Result: **FAIL** (`unknown`)", text)
+
+    def test_week_is_pipe_escaped(self) -> None:
+        text = "\n".join(ci_summary.weekly(week="2026|W50"))
+        self.assertIn("Week: **2026\\|W50**", text)
+
+
 class MainTests(unittest.TestCase):
     def setUp(self) -> None:
         self._tmp = tempfile.TemporaryDirectory()
@@ -296,6 +351,29 @@ class MainTests(unittest.TestCase):
         self.assertIn(
             "## gate, block and journal preflight", summary.read_text(encoding="utf-8")
         )
+
+    def test_writes_weekly_summary_from_the_cli(self) -> None:
+        summary = self.tmp / "summary.md"
+        code, out, _err = call_main(
+            [
+                "weekly",
+                "--week",
+                "2026-W50",
+                "--entries",
+                "2",
+                "--review",
+                "trading-desk/reviews/2026-W50.md",
+                "--has-entries",
+                "true",
+                "--outcome",
+                "success",
+                "--summary-file",
+                str(summary),
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("wrote weekly summary", out)
+        self.assertIn("## weekly review", summary.read_text(encoding="utf-8"))
 
     def test_requires_a_summary_file(self) -> None:
         payload = self.tmp / "desk-checks.json"
