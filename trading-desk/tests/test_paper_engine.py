@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from paper_desk.auto import AutoTrader, analyze  # noqa: E402
 from paper_desk.engine import MAX_LEVERAGE, PaperEngine, PaperError  # noqa: E402
 
 
@@ -20,6 +21,7 @@ class FakeMarket:
         self.ask = 100.0
         self.bid_size = 10_000.0
         self.ask_size = 10_000.0
+        self.candle_data: list[dict] = []
 
     def set_price(self, price: float) -> None:
         self.price = float(price)
@@ -57,6 +59,9 @@ class FakeMarket:
             "bids": [(self.bid, self.bid_size)],
             "asks": [(self.ask, self.ask_size)],
         }
+
+    def candles(self, coin: str, interval: str, hours: int = 24) -> list[dict]:
+        return list(self.candle_data)
 
 
 class PaperEngineTests(unittest.TestCase):
@@ -236,6 +241,39 @@ class PaperEngineTests(unittest.TestCase):
     def test_limit_stop_must_be_on_correct_side_of_limit(self) -> None:
         with self.assertRaisesRegex(PaperError, "below the limit price"):
             self.engine.place_limit_order("BTC", "buy", 1_000, 95, stop_loss=96)
+
+    def test_auto_is_disabled_by_default_and_validates_config(self) -> None:
+        state = self.engine.state()
+        self.assertFalse(state["auto"]["enabled"])
+        self.assertEqual(state["auto"]["leverage"], MAX_LEVERAGE)
+        with self.assertRaisesRegex(PaperError, "allowed markets"):
+            self.engine.set_auto(True, coin="DOGE")
+        with self.assertRaisesRegex(PaperError, "interval"):
+            self.engine.set_auto(True, interval="3m")
+        self.engine.set_auto(True, coin="ETH", interval="5m")
+        self.assertTrue(self.engine.state()["auto"]["enabled"])
+        self.assertEqual(self.engine.state()["auto"]["coin"], "ETH")
+
+    def test_ema_analysis_finds_crossovers(self) -> None:
+        self.assertIsNone(analyze([{"close": 100.0}] * 10))
+        down_then_up = [100 - i * 0.3 for i in range(40)] + [92 + i * 1.0 for i in range(5)]
+        up_then_down = [100 + i * 0.3 for i in range(40)] + [108 - i * 1.0 for i in range(5)]
+        self.assertEqual(analyze([{"close": c} for c in down_then_up])["signal"], "long")
+        self.assertEqual(analyze([{"close": c} for c in up_then_down])["signal"], "short")
+
+    def test_auto_step_enters_with_full_paper_buying_power(self) -> None:
+        self.market.candle_data = [{"close": 90.0 + i * 0.1} for i in range(60)]
+        self.market.set_price(self.market.candle_data[-1]["close"])
+        self.engine.set_auto(True, coin="BTC", interval="1m")
+        result = AutoTrader(self.engine, self.market).step()
+        self.assertIsNotNone(result["opened"])
+        state = self.engine.state()
+        position = state["positions"][0]
+        self.assertEqual(position["side"], "long")
+        self.assertEqual(position["leverage"], MAX_LEVERAGE)
+        self.assertAlmostEqual(position["notional"], 30_000.0, delta=1.0)
+        self.assertEqual(state["auto"]["last_action"]["side"], "long")
+        self.assertEqual(state["auto"]["last_signal"], "long")
 
     def test_daily_pnl_and_csv(self) -> None:
         self.engine.place_order("BTC", "buy", 1_000)

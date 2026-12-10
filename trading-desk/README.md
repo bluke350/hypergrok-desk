@@ -42,19 +42,27 @@ side, `M`/`L` order type, `1`/`2`/`3` leverage, `F` order size, `Ctrl`/`Cmd`+`En
 `?` for the full list. On narrow screens a bottom bar opens the order ticket as a sheet.
 
 ```bash
-python3 -m unittest discover -s tests -p 'test_*.py'   # 22 offline engine tests
+python3 -m unittest discover -s tests -p 'test_*.py'   # 25 offline engine tests
 ```
 
 The state and server log are ignored by git. Paper fills are research tooling: they do not
 change the exchange approval gate, provision a key or authorize an order.
+
+## Auto desk
+
+The **Auto desk** toggle runs a paper-only bot in the server process, so it keeps working
+while the page is closed. It reads 1m public candles, uses EMA 9/21, and enters with all
+available paper buying power at the 3x cap. Each entry gets a 15 bps stop and a 45 bps
+target; after a protective exit it waits 60 seconds before considering another entry.
+There is no key, signer or `/exchange` route, and the bot never touches a real account.
 
 ## Remote access
 
 `https://paper.wildbillsproplans.com` is routed through the existing `trading-desk`
 Cloudflare tunnel to `127.0.0.1:8787` by `~/.cloudflared/trading-desk.yml`. The route serves
 this paper terminal only. It is a public hostname without app-level authentication, so
-anyone with the link can place paper orders or reset the virtual account. Do not put a
-key-bearing or exchange-write service behind this route.
+anyone with the link can place paper orders, toggle the auto desk or reset the virtual
+account. Do not put a key-bearing or exchange-write service behind this route.
 
 `desk.wildbillsproplans.com` belongs to a separate project and remains routed to its own
 port-3000 service; it is not this paper desk.
