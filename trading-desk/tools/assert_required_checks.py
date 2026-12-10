@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Compare classic branch-protection required checks with the gating workflow job names.
+"""Assert the protected branch's required checks, strict merge policy and admin enforcement.
 
 Every job in the desk-check and badge workflows is expected to be required on the
-protected branch, and nothing else. The default GITHUB_TOKEN cannot read branch
-protection; run this with GH_TOKEN set to a fine-grained PAT that has
+protected branch, and nothing else; the branch must also be strict (up to date before
+merging) and enforce the rules for administrators. The default GITHUB_TOKEN cannot read
+branch protection; run this with GH_TOKEN set to a fine-grained PAT that has
 Administration: read for the repository.
 """
 
@@ -74,6 +75,22 @@ def required_contexts(payload: dict) -> set[str]:
     return contexts
 
 
+def protection_state(payload: dict) -> tuple[set[str], bool | None, bool | None]:
+    """Return (required contexts, strict, enforce_admins) from a protection payload."""
+    status = payload.get("required_status_checks")
+    if not isinstance(status, dict):
+        status = {}
+    strict = status.get("strict")
+    enforce_admins = payload.get("enforce_admins")
+    if isinstance(enforce_admins, dict):
+        enforce_admins = enforce_admins.get("enabled")
+    return (
+        required_contexts(status),
+        strict if isinstance(strict, bool) else None,
+        enforce_admins if isinstance(enforce_admins, bool) else None,
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
@@ -116,7 +133,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAIL: duplicate job names across workflows: {duplicates}", file=sys.stderr)
         return 2
 
-    url = f"{API}/repos/{args.repo}/branches/{args.branch}/protection/required_status_checks"
+    url = f"{API}/repos/{args.repo}/branches/{args.branch}/protection"
     try:
         payload = api_get(url, token)
     except urllib.error.HTTPError as exc:
@@ -135,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"FAIL: cannot read branch protection: {exc}", file=sys.stderr)
         return 1
 
-    required = required_contexts(payload)
+    required, strict, enforce_admins = protection_state(payload)
     actual = set(jobs)
     missing = sorted(required - actual)
     extra = sorted(actual - required)
@@ -149,17 +166,37 @@ def main(argv: list[str] | None = None) -> int:
             print(f"  {name}")
     else:
         print("  (none)")
+    print(f"strict: {strict}")
+    print(f"enforce_admins: {enforce_admins}")
 
+    failed = False
     if missing or extra:
+        failed = True
         print("FAIL: required checks and workflow job names differ", file=sys.stderr)
         if missing:
             print(f"  required but not a workflow job: {', '.join(missing)}", file=sys.stderr)
         if extra:
             print(f"  workflow job but not required: {', '.join(extra)}", file=sys.stderr)
-        print("::error::branch protection does not match desk-checks job names", file=sys.stderr)
+    if strict is not True:
+        failed = True
+        print(
+            "FAIL: required status checks are not strict; a stale branch can merge",
+            file=sys.stderr,
+        )
+    if enforce_admins is not True:
+        failed = True
+        print(
+            "FAIL: enforce_admins is off; administrators can bypass the required checks",
+            file=sys.stderr,
+        )
+    if failed:
+        print("::error::branch protection does not match the required contract", file=sys.stderr)
         return 1
 
-    print(f"PASS: {len(required)} required check(s) match the workflow job names")
+    print(
+        f"PASS: {len(required)} required check(s) match the workflow job names; "
+        "strict and enforce_admins are on"
+    )
     return 0
 
 

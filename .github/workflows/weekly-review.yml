@@ -87,17 +87,15 @@ jobs:
           echo "week=${week}" >> "$GITHUB_OUTPUT"
           echo "review=${review}" >> "$GITHUB_OUTPUT"
           echo "entries=${entries}" >> "$GITHUB_OUTPUT"
-          echo "### Weekly review ${week}" >> "$GITHUB_STEP_SUMMARY"
-          echo "- journal entries: ${entries}" >> "$GITHUB_STEP_SUMMARY"
           if [ "${entries}" = "0" ]; then
             echo "has_entries=false" >> "$GITHUB_OUTPUT"
-            echo "No journal entries for ${week}; no review file or PR created." >> "$GITHUB_STEP_SUMMARY"
+            echo "No journal entries for ${week}; no review file or PR created."
             exit 0
           fi
           mkdir -p trading-desk/reviews
           python3 trading-desk/tools/journal_query.py --week "${week}" --markdown > "${review}"
           echo "has_entries=true" >> "$GITHUB_OUTPUT"
-          echo "- wrote ${review}" >> "$GITHUB_STEP_SUMMARY"
+          echo "wrote ${review}"
 
       - name: Open or update the review pull request
         id: pr
@@ -140,3 +138,25 @@ jobs:
           done
           echo "no pending desk checks run appeared for ${head}" >&2
           exit 1
+
+      - name: Summarize the weekly review
+        if: always()
+        env:
+          WEEK: ${{ steps.review.outputs.week }}
+          ENTRIES: ${{ steps.review.outputs.entries }}
+          REVIEW: ${{ steps.review.outputs.review }}
+          HAS_ENTRIES: ${{ steps.review.outputs.has_entries }}
+          OUTCOME: ${{ steps.review.outcome }}
+          JOB_STATUS: ${{ job.status }}
+          PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
+          PR_URL: ${{ steps.pr.outputs.pull-request-url }}
+        run: |
+          python3 trading-desk/tools/ci_summary.py weekly \
+            --week "$WEEK" \
+            --entries "$ENTRIES" \
+            --review "$REVIEW" \
+            --has-entries "$HAS_ENTRIES" \
+            --pr-number "$PR_NUMBER" \
+            --pr-url "$PR_URL" \
+            --outcome "$OUTCOME" \
+            --job-status "$JOB_STATUS"

@@ -139,6 +139,50 @@ def preflight(path: Path, outcome: str) -> list[str]:
     return lines
 
 
+def weekly(
+    week: str = "",
+    entries: str = "",
+    review: str = "",
+    has_entries: str = "",
+    pr_number: str = "",
+    pr_url: str = "",
+    outcome: str = "",
+    job_status: str = "",
+) -> list[str]:
+    lines = ["## weekly review", ""]
+    lines += [f"Week: **{cell(week.strip() or 'unknown')}**", ""]
+    outcome = outcome or "unknown"
+    if outcome != "success" or (job_status and job_status != "success"):
+        reason = outcome if outcome != "success" else job_status
+        lines += [
+            f"Result: **FAIL** (`{reason}`)",
+            "",
+            "Review generation or a follow-up step failed; see the earlier step log.",
+        ]
+        return lines
+    if has_entries != "true":
+        lines += [
+            "Result: **SKIPPED** (no journal entries)",
+            "",
+            f"Journal entries: {cell(entries or '0')}",
+        ]
+        return lines
+    lines += [
+        f"Result: **PASS** (`{outcome}`)",
+        "",
+        "| Field | Value |",
+        "| --- | --- |",
+        f"| Journal entries | {cell(entries or '0')} |",
+    ]
+    if review:
+        lines.append(f"| Review file | {cell(review)} |")
+    if pr_number:
+        target = f"[#{cell(pr_number)}]({pr_url})" if pr_url else f"#{cell(pr_number)}"
+        lines.append(f"| Review PR | {target} |")
+    lines.append("")
+    return lines
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     modes = parser.add_subparsers(dest="mode", required=True)
@@ -148,15 +192,35 @@ def main(argv: list[str] | None = None) -> int:
     preflight_parser = modes.add_parser("preflight")
     preflight_parser.add_argument("--log", default="preflight.log")
     preflight_parser.add_argument("--outcome", default="")
-    for sub in (desk_parser, preflight_parser):
+    weekly_parser = modes.add_parser("weekly")
+    weekly_parser.add_argument("--week", default="")
+    weekly_parser.add_argument("--entries", default="")
+    weekly_parser.add_argument("--review", default="")
+    weekly_parser.add_argument("--has-entries", default="")
+    weekly_parser.add_argument("--pr-number", default="")
+    weekly_parser.add_argument("--pr-url", default="")
+    weekly_parser.add_argument("--outcome", default="")
+    weekly_parser.add_argument("--job-status", default="")
+    for sub in (desk_parser, preflight_parser, weekly_parser):
         sub.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY"))
     args = parser.parse_args(argv)
     if not args.summary_file:
         parser.error("GITHUB_STEP_SUMMARY is not set; pass --summary-file")
     if args.mode == "desk":
         lines = desk(Path(args.json), args.outcome)
-    else:
+    elif args.mode == "preflight":
         lines = preflight(Path(args.log), args.outcome)
+    else:
+        lines = weekly(
+            week=args.week,
+            entries=args.entries,
+            review=args.review,
+            has_entries=args.has_entries,
+            pr_number=args.pr_number,
+            pr_url=args.pr_url,
+            outcome=args.outcome,
+            job_status=args.job_status,
+        )
     write_summary(lines, args.summary_file)
     print(f"wrote {args.mode} summary to {args.summary_file}")
     return 0
