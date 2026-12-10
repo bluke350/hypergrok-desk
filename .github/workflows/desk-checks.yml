@@ -114,6 +114,8 @@ jobs:
           set -o pipefail
           python3 trading-desk/tools/test_preflight.py -v 2>&1 | tee preflight.log
           python3 trading-desk/tools/test_journal_stages.py -v 2>&1 | tee -a preflight.log
+          python3 trading-desk/tools/test_ci_summary.py -v 2>&1 | tee -a preflight.log
+          python3 trading-desk/tools/test_required_checks.py -v 2>&1 | tee -a preflight.log
 
       - name: Summarize gate, block and journal preflight
         if: always()

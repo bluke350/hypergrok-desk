@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Compare classic branch-protection required checks with desk-checks job names.
+"""Compare classic branch-protection required checks with the gating workflow job names.
 
-The default GITHUB_TOKEN cannot read branch protection; run this with GH_TOKEN set to a
-fine-grained PAT that has Administration: read for the repository.
+Every job in the desk-check and badge workflows is expected to be required on the
+protected branch, and nothing else. The default GITHUB_TOKEN cannot read branch
+protection; run this with GH_TOKEN set to a fine-grained PAT that has
+Administration: read for the repository.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import urllib.request
 from pathlib import Path
 
 DEFAULT_WORKFLOW = Path(".github/workflows/desk-checks.yml")
+DEFAULT_BADGE_WORKFLOW = Path(".github/workflows/badge-check.yml")
 API = "https://api.github.com"
 TIMEOUT = 20
 
@@ -75,7 +78,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY"))
     parser.add_argument("--branch", default="main")
-    parser.add_argument("--workflow", default=str(DEFAULT_WORKFLOW))
+    parser.add_argument(
+        "--workflow",
+        action="append",
+        help=(
+            "workflow file to read job names from; repeat for each. Defaults to "
+            f"{DEFAULT_WORKFLOW} and {DEFAULT_BADGE_WORKFLOW}"
+        ),
+    )
     args = parser.parse_args(argv)
     if not args.repo:
         parser.error("--repo or GITHUB_REPOSITORY is required")
@@ -88,17 +98,22 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
 
-    workflow = Path(args.workflow)
-    try:
-        jobs = parse_job_names(workflow.read_text(encoding="utf-8"))
-    except OSError as exc:
-        print(f"FAIL: cannot read {workflow}: {exc}", file=sys.stderr)
-        return 2
-    if not jobs:
-        print(f"FAIL: no job names found in {workflow}", file=sys.stderr)
-        return 2
-    if len(jobs) != len(set(jobs)):
-        print(f"FAIL: duplicate job names in {workflow}: {jobs}", file=sys.stderr)
+    workflows = args.workflow or [str(DEFAULT_WORKFLOW), str(DEFAULT_BADGE_WORKFLOW)]
+    jobs: list[str] = []
+    for value in workflows:
+        workflow = Path(value)
+        try:
+            names = parse_job_names(workflow.read_text(encoding="utf-8"))
+        except OSError as exc:
+            print(f"FAIL: cannot read {workflow}: {exc}", file=sys.stderr)
+            return 2
+        if not names:
+            print(f"FAIL: no job names found in {workflow}", file=sys.stderr)
+            return 2
+        jobs.extend(names)
+    duplicates = sorted({name for name in jobs if jobs.count(name) > 1})
+    if duplicates:
+        print(f"FAIL: duplicate job names across workflows: {duplicates}", file=sys.stderr)
         return 2
 
     url = f"{API}/repos/{args.repo}/branches/{args.branch}/protection/required_status_checks"

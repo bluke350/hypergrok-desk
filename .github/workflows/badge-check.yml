@@ -7,11 +7,9 @@ on:
       - trading-desk/README.md
       - trading-desk/tools/check_badges.py
       - .github/workflows/badge-check.yml
+  # Runs on every pull request because this job is a required status check; a path
+  # filter would leave unrelated PRs waiting for a check that never gets reported.
   pull_request:
-    paths:
-      - trading-desk/README.md
-      - trading-desk/tools/check_badges.py
-      - .github/workflows/badge-check.yml
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
