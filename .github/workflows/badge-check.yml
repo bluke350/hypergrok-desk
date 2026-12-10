@@ -6,6 +6,7 @@ on:
     paths:
       - trading-desk/README.md
       - trading-desk/tools/check_badges.py
+      - trading-desk/tools/test_badges.py
       - .github/workflows/badge-check.yml
   # Runs on every pull request because this job is a required status check; a path
   # filter would leave unrelated PRs waiting for a check that never gets reported.
@@ -31,6 +32,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+
+      - name: Test the badge checker
+        run: python3 trading-desk/tools/test_badges.py -v
 
       - name: Check badge URLs
         run: python3 trading-desk/tools/check_badges.py trading-desk/README.md
