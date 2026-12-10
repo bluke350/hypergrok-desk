@@ -22,6 +22,7 @@ class FakeMarket:
         self.bid_size = 10_000.0
         self.ask_size = 10_000.0
         self.candle_data: list[dict] = []
+        self.universe_rows: list[dict] = []
 
     def set_price(self, price: float) -> None:
         self.price = float(price)
@@ -62,6 +63,9 @@ class FakeMarket:
 
     def candles(self, coin: str, interval: str, hours: int = 24) -> list[dict]:
         return list(self.candle_data)
+
+    def universe(self) -> list[dict]:
+        return list(self.universe_rows)
 
 
 class PaperEngineTests(unittest.TestCase):
@@ -250,7 +254,9 @@ class PaperEngineTests(unittest.TestCase):
             self.engine.set_auto(True, coin="DOGE")
         with self.assertRaisesRegex(PaperError, "interval"):
             self.engine.set_auto(True, interval="3m")
-        self.engine.set_auto(True, coin="ETH", interval="5m")
+        with self.assertRaisesRegex(PaperError, "strategy"):
+            self.engine.set_auto(True, strategy="scalp")
+        self.engine.set_auto(True, coin="ETH", strategy="breakout", interval="5m")
         self.assertTrue(self.engine.state()["auto"]["enabled"])
         self.assertEqual(self.engine.state()["auto"]["coin"], "ETH")
 
@@ -273,7 +279,31 @@ class PaperEngineTests(unittest.TestCase):
         self.assertEqual(position["leverage"], MAX_LEVERAGE)
         self.assertAlmostEqual(position["notional"], 30_000.0, delta=1.0)
         self.assertEqual(state["auto"]["last_action"]["side"], "long")
-        self.assertEqual(state["auto"]["last_signal"], "long")
+        self.assertEqual(state["auto"]["last_signal"], "BTC long")
+
+    def test_auto_dex_universe_trades_an_alt_perp(self) -> None:
+        self.market.universe_rows = [
+            {
+                "name": "WIF",
+                "mark": 2.0,
+                "volume_24h": 5_000_000.0,
+                "change_24h": 12.0,
+                "max_leverage": 10,
+                "sz_decimals": 2,
+            }
+        ]
+        self.market.candle_data = [{"close": 2.0 + i * 0.01} for i in range(60)]
+        self.market.set_price(self.market.candle_data[-1]["close"])
+        self.market.ask_size = 20_000.0
+        self.market.bid_size = 20_000.0
+        self.engine.set_auto(True, coin="DEX", strategy="breakout")
+        result = AutoTrader(self.engine, self.market).step()
+        self.assertIsNotNone(result["opened"])
+        state = self.engine.state()
+        self.assertEqual(state["positions"][0]["coin"], "WIF")
+        self.assertLessEqual(state["positions"][0]["notional"], 10_000.0)
+        self.assertEqual(state["auto"]["active_coin"], "WIF")
+        self.assertEqual(state["auto"]["last_action"]["strategy"], "breakout")
 
     def test_daily_pnl_and_csv(self) -> None:
         self.engine.place_order("BTC", "buy", 1_000)

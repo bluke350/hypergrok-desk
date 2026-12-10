@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#070a0f">
   <title>HyperGrok Paper Desk</title>
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=20261210b">
 </head>
 <body>
   <div class="ambient ambient-a"></div>
@@ -315,7 +315,7 @@
           <div class="auto-head">
             <div>
               <h2>Auto desk <span class="auto-badge">PAPER</span></h2>
-              <p>EMA 9/21 · server-side · 1m</p>
+              <p id="autoMeta">EMA 9/21 · DEX movers · 1m</p>
             </div>
             <button class="auto-switch" id="autoToggle" type="button" role="switch" aria-checked="false" aria-label="Run auto desk">
               <span></span>
@@ -324,14 +324,32 @@
           <div class="auto-status" id="autoStatusRow">
             <span class="auto-dot"></span>
             <strong id="autoStatus">PAUSED</strong>
-            <span id="autoPair">BTC · 1m · 3x</span>
+            <span id="autoPair">DEX · 1m · 3x cap</span>
+          </div>
+          <div class="auto-controls">
+            <label>Universe
+              <select id="autoCoin" aria-label="Auto desk universe">
+                <option value="DEX">DEX movers</option>
+                <option value="ALL">4 majors</option>
+                <option value="BTC">BTC</option>
+                <option value="ETH">ETH</option>
+                <option value="SOL">SOL</option>
+                <option value="HYPE">HYPE</option>
+              </select>
+            </label>
+            <label>Strategy
+              <select id="autoStrategy" aria-label="Auto desk strategy">
+                <option value="ema">EMA 9/21</option>
+                <option value="breakout">Breakout 20</option>
+              </select>
+            </label>
           </div>
           <div class="auto-rows">
             <div class="auto-row"><span>Last action</span><strong id="autoAction">—</strong></div>
             <div class="auto-row"><span>Signal</span><strong id="autoSignal">—</strong></div>
           </div>
           <p class="auto-error" id="autoError" hidden></p>
-          <p class="auto-note">Runs while this server is up, even with the page closed. Uses all available paper buying power at the 3x cap and a 0.15% stop. No key, no exchange writes.</p>
+          <p class="auto-note">DEX movers scans liquid Hyperliquid perps outside the four majors. Majors use full 3x; DEX alts are size-capped by visible depth and a 50 bps stop. Runs while the server is up, even with the page closed. No key, no exchange writes.</p>
         </section>
 
         <section class="panel pulse-panel">
@@ -409,6 +427,6 @@
     </div>
   </div>
 
-  <script src="/app.js"></script>
+  <script src="/app.js?v=20261210b"></script>
 </body>
 </html>

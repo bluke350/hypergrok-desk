@@ -131,7 +131,8 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/state":
                 self.server.engine.check_pending_orders()
                 self.server.engine.check_triggers()
-                snapshot = self.server.market.snapshot(list(COINS))
+                tracked = sorted(set(COINS) | set(self.server.engine.held_coins()))
+                snapshot = self.server.market.snapshot(tracked)
                 state = self.server.engine.state(snapshot)
                 state["feed"] = "Hyperliquid public /info"
                 state["write_path"] = "none"
@@ -142,7 +143,12 @@ class Handler(BaseHTTPRequestHandler):
                     {
                         "ok": True,
                         "auto": self.server.engine.auto_config(),
-                        "limits": {"max_leverage": 3.0, "stop_bps": 15.0},
+                        "limits": {
+                            "max_leverage": 3.0,
+                            "stop_bps": 15.0,
+                            "strategies": ["ema", "breakout"],
+                            "universes": ["DEX", "ALL", *COINS],
+                        },
                     }
                 )
                 return
@@ -231,6 +237,7 @@ class Handler(BaseHTTPRequestHandler):
                 auto = self.server.engine.set_auto(
                     bool(payload.get("enabled")),
                     coin=payload.get("coin"),
+                    strategy=payload.get("strategy"),
                     interval=payload.get("interval"),
                 )
                 if self.server.auto:
@@ -257,7 +264,8 @@ class Handler(BaseHTTPRequestHandler):
     def _state(self) -> dict:
         self.server.engine.check_pending_orders()
         self.server.engine.check_triggers()
-        snapshot = self.server.market.snapshot(list(COINS))
+        tracked = sorted(set(COINS) | set(self.server.engine.held_coins()))
+        snapshot = self.server.market.snapshot(tracked)
         state = self.server.engine.state(snapshot)
         state["feed"] = "Hyperliquid public /info"
         state["write_path"] = "none"
