@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070a0f">
+  <title>HyperGrok Paper Desk</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="ambient ambient-a"></div>
+  <div class="ambient ambient-b"></div>
+  <div class="grid-noise"></div>
+
+  <div class="shell">
+    <header class="topbar">
+      <a class="brand" href="/" aria-label="HyperGrok Paper Desk home">
+        <span class="brand-mark">H</span>
+        <span class="brand-copy"><strong>HYPERGROK</strong><small>PAPER DESK</small></span>
+      </a>
+
+      <div class="ticker" id="ticker" aria-label="Market ticker"></div>
+
+      <div class="top-actions">
+        <span class="status-pill" id="feedStatus" data-state="connecting">
+          <span class="status-dot"></span>
+          <span id="feedLabel">CONNECTING</span>
+        </span>
+        <button class="ghost-button" id="resetBtn" type="button">Reset</button>
+      </div>
+    </header>
+
+    <main class="layout">
+      <section class="main-col">
+        <section class="panel chart-panel">
+          <div class="panel-top">
+            <div class="coin-tabs" id="coinTabs" role="tablist" aria-label="Market"></div>
+            <div class="timeframes" id="timeframes" role="group" aria-label="Chart interval"></div>
+          </div>
+
+          <div class="chart-head">
+            <div class="chart-title">
+              <span class="market-icon" id="chartIcon">B</span>
+              <div>
+                <div class="chart-symbol"><span id="chartCoin">BTC</span><span class="perp">-PERP</span></div>
+                <div class="chart-sub" id="chartSub">Hyperliquid perpetual · paper</div>
+              </div>
+            </div>
+            <div class="chart-quote">
+              <div class="chart-price" id="chartPrice">—</div>
+              <div class="chart-change" id="chartChange">—</div>
+            </div>
+            <div class="chart-stats" id="chartStats"></div>
+          </div>
+
+          <div class="chart-wrap" id="chartWrap">
+            <canvas id="chart" aria-label="BTC price chart"></canvas>
+            <div class="chart-tooltip" id="chartTooltip" hidden></div>
+            <div class="chart-empty" id="chartEmpty">Loading public candles…</div>
+            <div class="paper-watermark">PAPER</div>
+          </div>
+
+          <div class="chart-foot">
+            <span><span class="legend-dot ema20"></span>EMA 20</span>
+            <span><span class="legend-dot ema50"></span>EMA 50</span>
+            <span class="chart-foot-note">Public Hyperliquid candles · UTC</span>
+          </div>
+        </section>
+
+        <section class="stat-grid" aria-label="Paper account">
+          <article class="stat-card feature">
+            <div class="stat-label">Account equity <span class="stat-live">PAPER</span></div>
+            <div class="stat-value" id="equity">$10,000.00</div>
+            <div class="stat-foot"><span id="equityReturn">+0.00%</span><span>return</span></div>
+            <svg class="spark" viewBox="0 0 140 36" preserveAspectRatio="none" aria-hidden="true">
+              <path id="sparkPath" d="M0 30 L140 30" fill="none" stroke="currentColor" stroke-width="2"></path>
+            </svg>
+          </article>
+
+          <article class="stat-card">
+            <div class="stat-label">Available to trade</div>
+            <div class="stat-value" id="available">$30,000.00</div>
+            <div class="stat-foot"><span id="availableSub">0.00 margin used</span></div>
+          </article>
+
+          <article class="stat-card">
+            <div class="stat-label">Unrealized PnL</div>
+            <div class="stat-value" id="unrealized">$0.00</div>
+            <div class="stat-foot"><span id="unrealizedSub">0 open positions</span></div>
+          </article>
+
+          <article class="stat-card">
+            <div class="stat-label">Realized PnL</div>
+            <div class="stat-value" id="realized">$0.00</div>
+            <div class="stat-foot"><span id="realizedSub">No closed trades</span></div>
+          </article>
+        </section>
+
+        <section class="panel table-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Open positions</h2>
+              <p>Marked against the public Hyperliquid mark</p>
+            </div>
+            <span class="count-badge" id="positionCount">0</span>
+          </div>
+          <div class="table-scroll" id="positionsTableWrap" hidden>
+            <table>
+              <thead>
+                <tr>
+                  <th>Market</th>
+                  <th>Side</th>
+                  <th class="num">Size</th>
+                  <th class="num">Entry</th>
+                  <th class="num">Mark</th>
+                  <th class="num">Unrealized</th>
+                  <th class="num">ROE</th>
+                  <th>Protection</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="positionsBody"></tbody>
+            </table>
+          </div>
+          <div class="empty-state" id="positionsEmpty">
+            <div class="empty-orbit"><span></span></div>
+            <strong>No open positions</strong>
+            <p>Your first paper fill will appear here, marked live.</p>
+          </div>
+        </section>
+
+        <section class="panel table-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Recent fills</h2>
+              <p>Every simulated execution, including fees</p>
+            </div>
+            <span class="count-badge" id="fillCount">0</span>
+          </div>
+          <div class="table-scroll" id="fillsTableWrap" hidden>
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Market</th>
+                  <th>Side</th>
+                  <th class="num">Size</th>
+                  <th class="num">Price</th>
+                  <th class="num">Notional</th>
+                  <th class="num">Fee</th>
+                  <th class="num">Realized</th>
+                </tr>
+              </thead>
+              <tbody id="fillsBody"></tbody>
+            </table>
+          </div>
+          <div class="empty-state compact" id="fillsEmpty">
+            <strong>No fills yet</strong>
+            <p>Place a paper order to start the tape.</p>
+          </div>
+        </section>
+      </section>
+
+      <aside class="side-col">
+        <section class="panel ticket-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Paper order</h2>
+              <p>Simulated against visible book depth</p>
+            </div>
+            <span class="paper-chip">NO KEY</span>
+          </div>
+
+          <div class="side-toggle" id="sideToggle" role="group" aria-label="Order side">
+            <button type="button" data-side="long" class="active">Long <span>Buy</span></button>
+            <button type="button" data-side="short">Short <span>Sell</span></button>
+          </div>
+
+          <form id="orderForm" novalidate>
+            <div class="field-head">
+              <label for="notional">Order size</label>
+              <span>USDC</span>
+            </div>
+            <div class="amount-field">
+              <span class="amount-prefix">$</span>
+              <input id="notional" name="notional" inputmode="decimal" autocomplete="off" value="1000" aria-label="Order size in USDC">
+              <span class="amount-suffix">USD</span>
+            </div>
+
+            <div class="preset-row" id="presetRow">
+              <button type="button" data-pct="0.25">25%</button>
+              <button type="button" data-pct="0.5">50%</button>
+              <button type="button" data-pct="0.75">75%</button>
+              <button type="button" data-max="1">Max</button>
+            </div>
+
+            <div class="leverage-row">
+              <span>Leverage</span>
+              <div class="leverage-pills" id="leveragePills" role="group" aria-label="Leverage">
+                <button type="button" data-lev="1">1x</button>
+                <button type="button" data-lev="2" class="active">2x</button>
+                <button type="button" data-lev="3">3x</button>
+              </div>
+            </div>
+
+            <details class="protection" id="protection">
+              <summary>Protective orders <span>optional</span></summary>
+              <div class="protection-grid">
+                <label>Stop loss
+                  <span class="mini-field"><span>$</span><input id="stopLoss" inputmode="decimal" autocomplete="off" placeholder="—"></span>
+                </label>
+                <label>Take profit
+                  <span class="mini-field"><span>$</span><input id="takeProfit" inputmode="decimal" autocomplete="off" placeholder="—"></span>
+                </label>
+              </div>
+              <p class="protection-note">Checked on every refresh. Not an exchange-side stop.</p>
+            </details>
+
+            <div class="order-summary">
+              <div><span>Est. quantity</span><strong id="estQty">—</strong></div>
+              <div><span>Est. fee</span><strong id="estFee">—</strong></div>
+              <div><span>Margin</span><strong id="estMargin">—</strong></div>
+              <div><span>Available</span><strong id="availableTicket">—</strong></div>
+            </div>
+
+            <button class="submit-button" id="submitBtn" type="submit">
+              <span id="submitLabel">Buy BTC</span>
+              <span class="submit-meta" id="submitMeta">2x · paper fill</span>
+            </button>
+            <p class="ticket-note">Fills walk the public L2 book with a 4.5 bps taker fee. No account is touched and no order leaves this computer.</p>
+          </form>
+        </section>
+
+        <section class="panel pulse-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Market pulse</h2>
+              <p id="pulseCoin">BTC-PERP</p>
+            </div>
+            <span class="live-mini"><span></span>LIVE</span>
+          </div>
+          <div class="pulse-list" id="pulseList"></div>
+        </section>
+
+        <section class="panel guardrail-panel">
+          <div class="shield" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3l7 3v5c0 4.6-3 8-7 10-4-2-7-5.4-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+          </div>
+          <div>
+            <h3>Paper guardrails</h3>
+            <p>3x max leverage · 3 positions · 4.5 bps taker fee. Public data only; no key and no <code>/exchange</code>.</p>
+          </div>
+        </section>
+      </aside>
+    </main>
+
+    <footer class="desk-foot">
+      <span>HyperGrok paper desk · simulated execution only</span>
+      <span id="lastUpdated">waiting for first tick…</span>
+    </footer>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <div class="modal" id="resetModal" hidden>
+    <div class="modal-backdrop" data-close-modal="1"></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="resetTitle">
+      <button class="modal-x" type="button" data-close-modal="1" aria-label="Close">×</button>
+      <span class="modal-kicker">Paper account</span>
+      <h2 id="resetTitle">Reset to $10,000?</h2>
+      <p>This clears every simulated position and fill on this computer. It cannot touch an exchange account.</p>
+      <div class="modal-actions">
+        <button class="ghost-button" type="button" data-close-modal="1">Keep trading</button>
+        <button class="danger-button" id="confirmReset" type="button">Reset paper account</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>
