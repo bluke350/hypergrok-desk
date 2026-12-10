@@ -93,9 +93,13 @@ The scheduled `.github/workflows/weekly-review.yml` runs Mondays at 00:15 UTC, r
 <week> --markdown`, and opens or updates a pull request on
 `desk/weekly-review-<week>`. Weeks with no journal entries are skipped, so quiet weeks do
 not create empty reviews. The job reads the journal only; it never requests a key or
-creates an order. Pull requests opened with the workflow `GITHUB_TOKEN` do not trigger the
-`desk-checks` workflow (GitHub suppresses `GITHUB_TOKEN`-authored push and pull-request
-events), so run the checks on the branch before merging if branch protection requires them.
+creates an order. After opening the pull request it dispatches `desk-checks.yml` on the
+review branch; `workflow_dispatch` is exempt from the `GITHUB_TOKEN` event-suppression
+rule, so the required checks run on the review pull request.
+
+`main` is protected by a pull request rule and two required checks: `pinned release +
+desk checks` and `gate, block and journal preflight`. The repository is public because
+GitHub Free does not offer branch protection or rulesets for private repositories.
 
 ## Exchange approval gate
 
