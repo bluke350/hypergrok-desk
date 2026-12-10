@@ -1,6 +1,7 @@
 # Local desk workspace
 
 [![desk checks](https://github.com/bluke350/hypergrok-desk/actions/workflows/desk-checks.yml/badge.svg?branch=main)](https://github.com/bluke350/hypergrok-desk/actions/workflows/desk-checks.yml)
+[![weekly review](https://github.com/bluke350/hypergrok-desk/actions/workflows/weekly-review.yml/badge.svg?branch=main)](https://github.com/bluke350/hypergrok-desk/actions/workflows/weekly-review.yml)
 
 This folder is the desk's working area. It pairs with the pinned HyperGrok checkout at
 `../hypergrok` (release `v1.10.2`, commit `e9f32dd8ea58749780257cb688b5765762ff61e7`).
@@ -105,9 +106,21 @@ Run the workflow manually with **Run workflow** and an optional `week` input
 week fails the run; a week with no journal entries is skipped. The manual run uses the
 same branch and approval path as the scheduled run.
 
-`main` is protected by a pull request rule and two required checks: `pinned release +
-desk checks` and `gate, block and journal preflight`. The repository is public because
-GitHub Free does not offer branch protection or rulesets for private repositories.
+## CI status
+
+The badges at the top link to the two workflows:
+
+- `desk checks` runs the five-check desk entrypoint on pull requests and on pushes to
+  `main`. Its two jobs are the required checks: `pinned release + desk checks` and
+  `gate, block and journal preflight`.
+- `weekly review` runs the scheduled or manually dispatched review generation. It is not a
+  required check.
+
+`main` requires both desk-check jobs on every pull request and requires the branch to be
+up to date before merging; administrators are subject to the same rule. The repository is
+public because GitHub Free does not offer branch protection or rulesets for private
+repositories. The badge shows the latest `main` run; the pull request's own checks are on
+the PR.
 
 ## Exchange approval gate
 
