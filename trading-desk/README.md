@@ -1,5 +1,7 @@
 # Local desk workspace
 
+[![desk checks](https://github.com/bluke350/hypergrok-desk/actions/workflows/desk-checks.yml/badge.svg?branch=main)](https://github.com/bluke350/hypergrok-desk/actions/workflows/desk-checks.yml)
+
 This folder is the desk's working area. It pairs with the pinned HyperGrok checkout at
 `../hypergrok` (release `v1.10.2`, commit `e9f32dd8ea58749780257cb688b5765762ff61e7`).
 
