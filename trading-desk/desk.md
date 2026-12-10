@@ -1,7 +1,7 @@
 # Desk record
 
 - created: 2026-12-10 08:09 UTC
-- updated: 2026-12-10 — risk limits v1 and protective-stop approval recorded
+- updated: 2026-12-10 — risk limits v1, protective-stop approval and setup verification recorded
 - instructions commit: e9f32dd8ea58749780257cb688b5765762ff61e7
 - engagement level: research
 - network: mainnet-for-reads
@@ -17,3 +17,4 @@
 - unprotected position deadline: 15m (per risk-limits.md v1)
 - status: research-only; no API wallet provisioned
 - host paths: checkout /run/media/wildbill/storage/hypergrok/hypergrok, desk /run/media/wildbill/storage/hypergrok/trading-desk; /workspace is not creatable on this host, so the two-folder layout is mirrored under the project directory
+- setup checks: 2026-12-10 12:41 UTC — check.sh pass; 17/17 skill hashes match; SDK 0.24.1 in ~/.hypergrok/venv; Opening Bell and desk doctor 11/11; mainnet /info ok; testnet DNS unreachable from this host; Execution Trader pass blocked (exit 5)
