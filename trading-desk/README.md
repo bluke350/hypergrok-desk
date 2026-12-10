@@ -30,16 +30,35 @@ python3 paper_desk/server.py --port 8787
 ```
 
 Open `http://127.0.0.1:8787`. The terminal covers BTC, ETH, SOL and HYPE, caps paper
-leverage at 3x and positions at 3, and starts with $10,000. Stops and targets are checked
-on each five-second refresh, not by an exchange. **Reset** returns the paper account to
-$10,000.
+leverage at 3x and positions at 3, and starts with $10,000. Market orders fill against the
+visible book. **Limit orders** reserve their notional and rest in the Pending orders table
+until the public book crosses; fills are all-or-nothing at the visible book. Stops and
+targets are checked on each five-second refresh, not by an exchange. **Reset** returns the
+paper account to $10,000.
+
+The Paper journal aggregates fills by UTC day and **Export CSV** downloads
+`/api/journal.csv` with volume, realized PnL, fees and net PnL. Keyboard shortcuts: `B`/`S`
+side, `M`/`L` order type, `1`/`2`/`3` leverage, `F` order size, `Ctrl`/`Cmd`+`Enter` submit,
+`?` for the full list. On narrow screens a bottom bar opens the order ticket as a sheet.
 
 ```bash
-python3 -m unittest discover -s tests -p 'test_*.py'   # offline engine tests
+python3 -m unittest discover -s tests -p 'test_*.py'   # 22 offline engine tests
 ```
 
 The state and server log are ignored by git. Paper fills are research tooling: they do not
 change the exchange approval gate, provision a key or authorize an order.
+
+## Remote access
+
+`https://desk.wildbillsproplans.com` is routed through the existing `trading-desk` Cloudflare
+tunnel to `127.0.0.1:8787` by `~/.cloudflared/trading-desk.yml`. The route serves this paper
+terminal only. It is a public hostname without app-level authentication, so anyone with the
+link can place paper orders or reset the virtual account. Do not put a key-bearing or
+exchange-write service behind this route.
+
+```bash
+cloudflared --config ~/.cloudflared/trading-desk.yml run trading-desk
+```
 
 ## Running the seven roles without Grok Bot
 
@@ -249,6 +268,6 @@ Read-only: it never writes an entry.
 | `passes/` | labelled role-pass transcripts from `tools/role_pass.py` |
 | `approval-gate.md` | recorded exchange approval coverage; absent or unverified means no key |
 | `dist/` | packaged bundles from `tools/package_desk.py` |
-| `paper_desk/` | local paper-trading engine, public-data API and terminal UI |
+| `paper_desk/` | local paper-trading engine, limit orders, journal API and terminal UI |
 | `tests/` | offline paper-engine tests, also run by `tools/check_all.py` |
 | `tools/` | runner, verifier, gate check, journal query, packager and CI checks; not part of the pinned release |

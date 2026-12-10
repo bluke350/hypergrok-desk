@@ -13,12 +13,16 @@ const S = {
   coin: "BTC",
   interval: "5m",
   side: "long",
+  orderType: "market",
+  limitAuto: true,
   leverage: 2,
   markets: {},
   market: null,
   account: null,
   positions: [],
+  orders: [],
   fills: [],
+  journal: [],
   curve: [],
   state: null,
   candles: [],
@@ -173,6 +177,9 @@ function syncControls() {
   $$("#leveragePills [data-lev]").forEach((button) => {
     button.classList.toggle("active", Number(button.dataset.lev) === S.leverage);
   });
+  $$("#orderType [data-order-type]").forEach((button) => {
+    button.classList.toggle("active", button.dataset.orderType === S.orderType);
+  });
   $("#chart").setAttribute("aria-label", `${S.coin} paper price chart`);
 }
 
@@ -182,6 +189,10 @@ function bindEvents() {
     if (!button || button.dataset.coin === S.coin) return;
     S.coin = button.dataset.coin;
     S.market = S.markets[S.coin] || null;
+    if (S.orderType === "limit") {
+      $("#limitPrice").value = S.market ? String(S.market.mid) : "";
+      S.limitAuto = true;
+    }
     syncControls();
     renderAll();
     loadCandles();
@@ -203,6 +214,12 @@ function bindEvents() {
     renderTicket();
   });
 
+  $("#orderType").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-order-type]");
+    if (!button) return;
+    setOrderType(button.dataset.orderType);
+  });
+
   $("#leveragePills").addEventListener("click", (event) => {
     const button = event.target.closest("[data-lev]");
     if (!button) return;
@@ -222,6 +239,10 @@ function bindEvents() {
   });
 
   $("#notional").addEventListener("input", updateTicketSummary);
+  $("#limitPrice").addEventListener("input", () => {
+    S.limitAuto = false;
+    updateTicketSummary();
+  });
   $("#orderForm").addEventListener("submit", submitOrder);
 
   $("#positionsBody").addEventListener("click", (event) => {
@@ -229,13 +250,31 @@ function bindEvents() {
     if (button) closePosition(button.dataset.close, button);
   });
 
+  $("#ordersBody").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-cancel-order]");
+    if (button) cancelOrder(button.dataset.cancelOrder, button);
+  });
+
+  $("#mobileTradeBar").addEventListener("click", (event) => {
+    const side = event.target.closest("[data-mobile-side]");
+    if (side) openTicketSheet(side.dataset.mobileSide);
+    else if (event.target.closest("#mobileTradeBtn")) openTicketSheet();
+  });
+  $("#ticketClose").addEventListener("click", closeTicketSheet);
+  $("#ticketBackdrop").addEventListener("click", closeTicketSheet);
+  $("#shortcutsBtn").addEventListener("click", openShortcuts);
+  $("#shortcutsModal").addEventListener("click", (event) => {
+    if (event.target.closest("[data-close-shortcuts]")) closeShortcuts();
+  });
+
   $("#resetBtn").addEventListener("click", openReset);
   $("#resetModal").addEventListener("click", (event) => {
     if (event.target.closest("[data-close-modal]")) closeReset();
   });
   $("#confirmReset").addEventListener("click", resetAccount);
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape") closeReset();
+  document.addEventListener("keydown", handleShortcut);
+  window.addEventListener("resize", () => {
+    if (window.innerWidth > 760) closeTicketSheet();
   });
 }
 
@@ -246,7 +285,9 @@ function applyState(data) {
   S.state = data;
   S.account = data.account;
   S.positions = Array.isArray(data.positions) ? data.positions : [];
+  S.orders = Array.isArray(data.orders) ? data.orders : [];
   S.fills = Array.isArray(data.fills) ? data.fills : [];
+  S.journal = Array.isArray(data.journal) ? data.journal : [];
   S.curve = Array.isArray(data.equity_curve) ? data.equity_curve : [];
   S.markets = data.markets || {};
   if (!S.markets[S.coin]) {
@@ -307,9 +348,12 @@ function renderAll() {
   renderChartMeta();
   renderAccount();
   renderPositions();
+  renderOrders();
   renderFills();
+  renderJournal();
   renderTicket();
   renderPulse();
+  renderMobileBar();
   $("#lastUpdated").textContent = fmtClock(S.state?.as_of);
 }
 
@@ -361,7 +405,7 @@ function renderAccount() {
   returnEl.textContent = fmtPct(account.return_pct);
   returnEl.className = pnlClass(account.return_pct);
   $("#available").textContent = fmtUsd(account.buying_power);
-  $("#availableSub").textContent = `${fmtUsd(account.margin_used)} margin used`;
+  $("#availableSub").textContent = `${fmtUsd(account.margin_used)} margin · ${fmtUsd(account.reserved_notional || 0)} reserved`;
   $("#unrealized").textContent = fmtSigned(account.unrealized_pnl);
   $("#unrealized").className = `stat-value ${pnlClass(account.unrealized_pnl)}`;
   $("#unrealizedSub").textContent = `${account.positions_open} open position${account.positions_open === 1 ? "" : "s"}`;
@@ -422,6 +466,54 @@ function renderPositions() {
     .join("");
 }
 
+function renderOrders() {
+  const count = S.orders.length;
+  $("#orderCount").textContent = String(count);
+  $("#ordersTableWrap").hidden = count === 0;
+  $("#ordersEmpty").hidden = count > 0;
+  const mid = Number(S.market?.mid || 0);
+  $("#ordersBody").innerHTML = S.orders
+    .map((order) => {
+      const distance = mid > 0 ? (Number(order.limit_price) / mid - 1) * 100 : null;
+      return `
+        <tr>
+          <td class="muted-cell">${fmtFillTime(order.created_at)}</td>
+          <td><div class="coin-cell"><span class="mkt-glyph">${order.coin[0]}</span><strong>${order.coin}</strong></div></td>
+          <td><span class="side-pill ${order.side}">${order.side.toUpperCase()}</span></td>
+          <td class="num">${fmtQty(order.qty)}</td>
+          <td class="num">$${fmtPrice(order.limit_price)}</td>
+          <td class="num">${fmtUsd(order.notional)}</td>
+          <td class="num ${distance == null ? "muted-cell" : pnlClass(distance)}">${distance == null ? "—" : fmtPct(distance)}</td>
+          <td><button class="close-row" type="button" data-cancel-order="${order.id}">Cancel</button></td>
+        </tr>`;
+    })
+    .join("");
+}
+
+function renderJournal() {
+  const count = S.journal.length;
+  $("#journalTableWrap").hidden = count === 0;
+  $("#journalEmpty").hidden = count > 0;
+  $("#journalBody").innerHTML = S.journal
+    .map((row) => `
+      <tr>
+        <td class="muted-cell">${row.date}</td>
+        <td class="num">${row.fills}</td>
+        <td class="num">${fmtUsd(row.volume_usd)}</td>
+        <td class="num pnl ${pnlClass(row.realized_pnl)}">${fmtSigned(row.realized_pnl)}</td>
+        <td class="num muted-cell">${fmtUsd(row.fees)}</td>
+        <td class="num pnl ${pnlClass(row.net_pnl)}">${fmtSigned(row.net_pnl)}</td>
+        <td class="num muted-cell">${row.win_rate == null ? "—" : row.win_rate.toFixed(0) + "%"}</td>
+      </tr>`)
+    .join("");
+}
+
+function renderMobileBar() {
+  const market = S.market;
+  $("#mobilePrice").textContent = market ? `$${fmtPrice(market.mid)}` : "—";
+  $("#mobileCoin").textContent = `${S.coin}-PERP · paper`;
+}
+
 function renderFills() {
   const count = S.fills.length;
   $("#fillCount").textContent = String(count);
@@ -447,29 +539,39 @@ function renderFills() {
 function renderTicket() {
   const market = S.market;
   const buy = S.side === "long";
+  $("#limitPriceWrap").hidden = S.orderType !== "limit";
+  if (S.orderType === "limit" && S.limitAuto && !$("#limitPrice").value && market) {
+    $("#limitPrice").value = String(market.mid);
+  }
   $("#submitLabel").textContent = `${buy ? "Buy" : "Sell"} ${S.coin}`;
-  $("#submitMeta").textContent = `${S.leverage}x · paper fill`;
+  $("#submitMeta").textContent = `${S.orderType} · ${S.leverage}x · paper`;
   $("#submitBtn").classList.toggle("short", !buy);
   $("#submitBtn").disabled = !market || S.submitting;
   updateTicketSummary();
 }
 
+function parseNumber(value) {
+  return Number(String(value ?? "").replace(/,/g, "").trim());
+}
+
 function updateTicketSummary() {
-  const notional = Number($("#notional").value);
+  const notional = parseNumber($("#notional").value);
   const market = S.market;
   const account = S.account;
+  const limit = parseNumber($("#limitPrice").value);
+  const price = S.orderType === "limit" ? limit : Number(market?.mid || 0);
   const valid = Number.isFinite(notional) && notional >= 10;
-  const mid = Number(market?.mid || 0);
+  const validPrice = Number.isFinite(price) && price > 0;
   const fee = valid ? notional * FEE_RATE : 0;
   const margin = valid ? notional / S.leverage : 0;
   const available = Number(account?.buying_power || 0);
 
-  $("#estQty").textContent = valid && mid > 0 ? `${fmtQty(notional / mid)} ${S.coin}` : "—";
+  $("#estQty").textContent = valid && validPrice ? `${fmtQty(notional / price)} ${S.coin}` : "—";
   $("#estFee").textContent = valid ? fmtUsd(fee) : "—";
   $("#estMargin").textContent = valid ? fmtUsd(margin) : "—";
   $("#availableTicket").textContent = account ? fmtUsd(available, 0) : "—";
   $("#estMargin").classList.toggle("warn", valid && notional > available + 0.01);
-  $("#submitBtn").disabled = !market || S.submitting || !valid;
+  $("#submitBtn").disabled = !market || S.submitting || !valid || !validPrice;
 }
 
 function renderPulse() {
@@ -499,7 +601,7 @@ function renderPulse() {
 async function submitOrder(event) {
   event.preventDefault();
   if (S.submitting) return;
-  const notional = Number($("#notional").value);
+  const notional = parseNumber($("#notional").value);
   if (!Number.isFinite(notional) || notional < 10) {
     showToast("Enter at least $10 of paper size.", "error");
     return;
@@ -509,9 +611,18 @@ async function submitOrder(event) {
     side: S.side === "long" ? "buy" : "sell",
     notional,
     leverage: S.leverage,
+    order_type: S.orderType,
   };
-  const stop = Number($("#stopLoss").value);
-  const take = Number($("#takeProfit").value);
+  if (S.orderType === "limit") {
+    const limit = parseNumber($("#limitPrice").value);
+    if (!Number.isFinite(limit) || limit <= 0) {
+      showToast("Enter a valid limit price.", "error");
+      return;
+    }
+    body.limit_price = limit;
+  }
+  const stop = parseNumber($("#stopLoss").value);
+  const take = parseNumber($("#takeProfit").value);
   if ($("#stopLoss").value.trim() && Number.isFinite(stop) && stop > 0) body.stop_loss = stop;
   if ($("#takeProfit").value.trim() && Number.isFinite(take) && take > 0) body.take_profit = take;
 
@@ -526,13 +637,22 @@ async function submitOrder(event) {
     });
     if (data.state) applyState(data.state);
     const fill = data.fill;
-    showToast(
-      `Paper fill · ${fmtQty(fill.size)} ${fill.coin} @ $${fmtPrice(fill.price)} · fee ${fmtUsd(fill.fee)}`,
-      "success"
-    );
+    if (fill) {
+      showToast(
+        `Paper fill · ${fmtQty(fill.size)} ${fill.coin} @ $${fmtPrice(fill.price)} · fee ${fmtUsd(fill.fee)}`,
+        "success"
+      );
+      loadCandles();
+    } else {
+      const order = data.order;
+      showToast(
+        `Limit working · ${order.side.toUpperCase()} ${fmtQty(order.qty)} ${order.coin} @ $${fmtPrice(order.limit_price)}`,
+        "success"
+      );
+    }
+    if (window.innerWidth <= 760) closeTicketSheet();
     $("#stopLoss").value = "";
     $("#takeProfit").value = "";
-    loadCandles();
   } catch (error) {
     showToast(error.message, "error");
   } finally {
@@ -566,7 +686,142 @@ async function closePosition(coin, button) {
   }
 }
 
+async function cancelOrder(orderId, button) {
+  const order = S.orders.find((row) => row.id === orderId);
+  button.disabled = true;
+  button.textContent = "…";
+  try {
+    const data = await api("/api/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ order_id: orderId }),
+    });
+    if (data.state) applyState(data.state);
+    showToast(`Cancelled ${order ? order.coin + " " : ""}limit order.`, "success");
+  } catch (error) {
+    showToast(error.message, "error");
+    button.disabled = false;
+    button.textContent = "Cancel";
+  }
+}
+
+function setOrderType(type) {
+  if (type !== "market" && type !== "limit") return;
+  S.orderType = type;
+  if (type === "limit" && !(parseNumber($("#limitPrice").value) > 0)) {
+    $("#limitPrice").value = S.market ? String(S.market.mid) : "";
+    S.limitAuto = true;
+  }
+  syncControls();
+  renderTicket();
+}
+
+function chooseSide(side) {
+  S.side = side;
+  if (window.innerWidth <= 760) {
+    openTicketSheet();
+  } else {
+    syncControls();
+    renderTicket();
+  }
+}
+
+function openTicketSheet(side) {
+  if (side) S.side = side;
+  syncControls();
+  renderTicket();
+  $("#ticketPanel").classList.add("sheet-open");
+  $("#ticketBackdrop").hidden = false;
+  document.body.classList.add("sheet-open");
+}
+
+function closeTicketSheet() {
+  $("#ticketPanel").classList.remove("sheet-open");
+  $("#ticketBackdrop").hidden = true;
+  document.body.classList.remove("sheet-open");
+}
+
+function openShortcuts() {
+  $("#shortcutsModal").hidden = false;
+}
+
+function closeShortcuts() {
+  $("#shortcutsModal").hidden = true;
+}
+
+function cycleCoin(delta) {
+  const index = COINS.indexOf(S.coin);
+  S.coin = COINS[(index + delta + COINS.length) % COINS.length];
+  S.market = S.markets[S.coin] || null;
+  if (S.orderType === "limit") {
+    $("#limitPrice").value = S.market ? String(S.market.mid) : "";
+  }
+  syncControls();
+  renderAll();
+  loadCandles();
+}
+
+function handleShortcut(event) {
+  if (event.key === "Escape") {
+    closeReset();
+    closeShortcuts();
+    closeTicketSheet();
+    return;
+  }
+  if (!$("#resetModal").hidden || !$("#shortcutsModal").hidden) return;
+  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+    event.preventDefault();
+    $("#orderForm").requestSubmit();
+    return;
+  }
+  const target = event.target;
+  const typing =
+    target instanceof HTMLElement &&
+    (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable);
+  if (typing || event.metaKey || event.ctrlKey || event.altKey) return;
+
+  const key = event.key;
+  const lower = key.toLowerCase();
+  if (key === "?") {
+    openShortcuts();
+    event.preventDefault();
+  } else if (lower === "b") {
+    chooseSide("long");
+    event.preventDefault();
+  } else if (lower === "s") {
+    chooseSide("short");
+    event.preventDefault();
+  } else if (lower === "m") {
+    setOrderType("market");
+    event.preventDefault();
+  } else if (lower === "l") {
+    setOrderType("limit");
+    event.preventDefault();
+  } else if (["1", "2", "3"].includes(key)) {
+    S.leverage = Number(key);
+    syncControls();
+    renderTicket();
+    event.preventDefault();
+  } else if (lower === "f") {
+    if (window.innerWidth <= 760) openTicketSheet();
+    setTimeout(() => {
+      const input = $("#notional");
+      input.focus();
+      input.select();
+    }, 260);
+    event.preventDefault();
+  } else if (key === "[") {
+    cycleCoin(-1);
+    event.preventDefault();
+  } else if (key === "]") {
+    cycleCoin(1);
+    event.preventDefault();
+  }
+}
+
 function openReset() {
+  closeShortcuts();
+  closeTicketSheet();
   $("#resetModal").hidden = false;
   $("#confirmReset").focus();
 }

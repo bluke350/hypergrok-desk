@@ -27,6 +27,7 @@
           <span class="status-dot"></span>
           <span id="feedLabel">CONNECTING</span>
         </span>
+        <button class="ghost-button icon-button" id="shortcutsBtn" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">?</button>
         <button class="ghost-button" id="resetBtn" type="button">Reset</button>
       </div>
     </header>
@@ -133,6 +134,37 @@
         <section class="panel table-panel">
           <div class="panel-heading">
             <div>
+              <h2>Pending orders</h2>
+              <p>GTC limits resting until the public book crosses</p>
+            </div>
+            <span class="count-badge" id="orderCount">0</span>
+          </div>
+          <div class="table-scroll" id="ordersTableWrap" hidden>
+            <table>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Market</th>
+                  <th>Side</th>
+                  <th class="num">Size</th>
+                  <th class="num">Limit</th>
+                  <th class="num">Notional</th>
+                  <th class="num">Distance</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="ordersBody"></tbody>
+            </table>
+          </div>
+          <div class="empty-state compact" id="ordersEmpty">
+            <strong>No resting orders</strong>
+            <p>Limit orders appear here until filled or cancelled.</p>
+          </div>
+        </section>
+
+        <section class="panel table-panel">
+          <div class="panel-heading">
+            <div>
               <h2>Recent fills</h2>
               <p>Every simulated execution, including fees</p>
             </div>
@@ -160,10 +192,41 @@
             <p>Place a paper order to start the tape.</p>
           </div>
         </section>
+
+        <section class="panel table-panel">
+          <div class="panel-heading">
+            <div>
+              <h2>Paper journal</h2>
+              <p>UTC daily realized PnL, net of fees</p>
+            </div>
+            <a class="export-button" href="/api/journal.csv" download="paper-daily-pnl.csv">Export CSV</a>
+          </div>
+          <div class="table-scroll" id="journalTableWrap" hidden>
+            <table>
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th class="num">Fills</th>
+                  <th class="num">Volume</th>
+                  <th class="num">Realized</th>
+                  <th class="num">Fees</th>
+                  <th class="num">Net PnL</th>
+                  <th class="num">Win rate</th>
+                </tr>
+              </thead>
+              <tbody id="journalBody"></tbody>
+            </table>
+          </div>
+          <div class="empty-state compact" id="journalEmpty">
+            <strong>No journal entries yet</strong>
+            <p>A completed paper trade creates the first daily row.</p>
+          </div>
+        </section>
       </section>
 
       <aside class="side-col">
-        <section class="panel ticket-panel">
+        <section class="panel ticket-panel" id="ticketPanel">
+          <button class="ticket-close" id="ticketClose" type="button" aria-label="Close order ticket">×</button>
           <div class="panel-heading">
             <div>
               <h2>Paper order</h2>
@@ -175,6 +238,11 @@
           <div class="side-toggle" id="sideToggle" role="group" aria-label="Order side">
             <button type="button" data-side="long" class="active">Long <span>Buy</span></button>
             <button type="button" data-side="short">Short <span>Sell</span></button>
+          </div>
+
+          <div class="order-type" id="orderType" role="group" aria-label="Order type">
+            <button type="button" data-order-type="market" class="active">Market</button>
+            <button type="button" data-order-type="limit">Limit</button>
           </div>
 
           <form id="orderForm" novalidate>
@@ -193,6 +261,17 @@
               <button type="button" data-pct="0.5">50%</button>
               <button type="button" data-pct="0.75">75%</button>
               <button type="button" data-max="1">Max</button>
+            </div>
+
+            <div class="limit-price" id="limitPriceWrap" hidden>
+              <div class="field-head">
+                <label for="limitPrice">Limit price</label>
+                <span>USD</span>
+              </div>
+              <div class="amount-field compact">
+                <span class="amount-prefix">$</span>
+                <input id="limitPrice" inputmode="decimal" autocomplete="off" aria-label="Limit price" placeholder="—">
+              </div>
             </div>
 
             <div class="leverage-row">
@@ -228,7 +307,7 @@
               <span id="submitLabel">Buy BTC</span>
               <span class="submit-meta" id="submitMeta">2x · paper fill</span>
             </button>
-            <p class="ticket-note">Fills walk the public L2 book with a 4.5 bps taker fee. No account is touched and no order leaves this computer.</p>
+            <p class="ticket-note">Market fills walk the public L2 book; limit orders reserve buying power and rest until the book crosses. 4.5 bps taker fee. Nothing leaves this computer.</p>
           </form>
         </section>
 
@@ -261,7 +340,37 @@
     </footer>
   </div>
 
+  <div class="mobile-trade-bar" id="mobileTradeBar">
+    <div class="mobile-px">
+      <span id="mobilePrice">—</span>
+      <small id="mobileCoin">BTC-PERP · paper</small>
+    </div>
+    <button class="mobile-side short" type="button" data-mobile-side="short">Short</button>
+    <button class="mobile-side long" type="button" data-mobile-side="long">Long</button>
+    <button class="mobile-ticket" type="button" id="mobileTradeBtn">Ticket</button>
+  </div>
+  <div class="sheet-backdrop" id="ticketBackdrop" hidden></div>
+
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <div class="modal" id="shortcutsModal" hidden>
+    <div class="modal-backdrop" data-close-shortcuts="1"></div>
+    <div class="modal-card shortcuts-card" role="dialog" aria-modal="true" aria-labelledby="shortcutsTitle">
+      <button class="modal-x" type="button" data-close-shortcuts="1" aria-label="Close">×</button>
+      <span class="modal-kicker">Keyboard</span>
+      <h2 id="shortcutsTitle">Desk shortcuts</h2>
+      <div class="shortcut-list">
+        <div><kbd>B</kbd><span>Long / buy</span></div>
+        <div><kbd>S</kbd><span>Short / sell</span></div>
+        <div><kbd>M</kbd><span>Market order</span></div>
+        <div><kbd>L</kbd><span>Limit order</span></div>
+        <div><kbd>1</kbd><kbd>2</kbd><kbd>3</kbd><span>Leverage</span></div>
+        <div><kbd>F</kbd><span>Focus order size</span></div>
+        <div><kbd>⌘</kbd><kbd>↵</kbd><span>Submit ticket</span></div>
+        <div><kbd>?</kbd><span>This panel</span></div>
+      </div>
+    </div>
+  </div>
 
   <div class="modal" id="resetModal" hidden>
     <div class="modal-backdrop" data-close-modal="1"></div>
@@ -269,7 +378,7 @@
       <button class="modal-x" type="button" data-close-modal="1" aria-label="Close">×</button>
       <span class="modal-kicker">Paper account</span>
       <h2 id="resetTitle">Reset to $10,000?</h2>
-      <p>This clears every simulated position and fill on this computer. It cannot touch an exchange account.</p>
+      <p>This clears every simulated position, resting order and fill on this computer. It cannot touch an exchange account.</p>
       <div class="modal-actions">
         <button class="ghost-button" type="button" data-close-modal="1">Keep trading</button>
         <button class="danger-button" id="confirmReset" type="button">Reset paper account</button>
