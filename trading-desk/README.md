@@ -50,11 +50,14 @@ change the exchange approval gate, provision a key or authorize an order.
 
 ## Remote access
 
-`https://desk.wildbillsproplans.com` is routed through the existing `trading-desk` Cloudflare
-tunnel to `127.0.0.1:8787` by `~/.cloudflared/trading-desk.yml`. The route serves this paper
-terminal only. It is a public hostname without app-level authentication, so anyone with the
-link can place paper orders or reset the virtual account. Do not put a key-bearing or
-exchange-write service behind this route.
+`https://paper.wildbillsproplans.com` is routed through the existing `trading-desk`
+Cloudflare tunnel to `127.0.0.1:8787` by `~/.cloudflared/trading-desk.yml`. The route serves
+this paper terminal only. It is a public hostname without app-level authentication, so
+anyone with the link can place paper orders or reset the virtual account. Do not put a
+key-bearing or exchange-write service behind this route.
+
+`desk.wildbillsproplans.com` belongs to a separate project and remains routed to its own
+port-3000 service; it is not this paper desk.
 
 ```bash
 cloudflared --config ~/.cloudflared/trading-desk.yml run trading-desk

@@ -17,6 +17,6 @@
 - unprotected position deadline: 15m (per risk-limits.md v1)
 - status: research-only; no API wallet provisioned
 - paper trading: local simulator in paper_desk/; public /info reads, simulated market and limit fills, daily PnL CSV, no exchange writes
-- public endpoint: https://desk.wildbillsproplans.com via the existing trading-desk Cloudflare tunnel; public hostname, no app-level auth, paper UI only
+- public endpoint: https://paper.wildbillsproplans.com via the existing trading-desk Cloudflare tunnel; public hostname, no app-level auth, paper UI only
 - host paths: checkout /run/media/wildbill/storage/hypergrok/hypergrok, desk /run/media/wildbill/storage/hypergrok/trading-desk; /workspace is not creatable on this host, so the two-folder layout is mirrored under the project directory
 - setup checks: 2026-12-10 12:41 UTC — check.sh pass; 17/17 skill hashes match; SDK 0.24.1 in ~/.hypergrok/venv; Opening Bell and desk doctor 11/11; mainnet /info ok; testnet DNS unreachable from this host; Execution Trader pass blocked (exit 5)
