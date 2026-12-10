@@ -25,7 +25,7 @@ from pathlib import Path
 TAG = "v1.10.2"
 PINNED_COMMIT = "e9f32dd8ea58749780257cb688b5765762ff61e7"
 REPO_URL = "https://github.com/galleonlabs/hypergrok-trading-desk.git"
-SKIP = {"dist", "__pycache__", ".git"}
+SKIP = {"dist", "__pycache__", ".git", "paper-state.json", "paper-state.tmp", "paper-server.log"}
 
 
 def sha256_file(path: Path) -> str:

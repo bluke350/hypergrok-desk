@@ -7,7 +7,8 @@ Checks, in order:
   2. preflight      - tools/test_preflight.py (10 gate and block cases)
   3. verifier       - tools/verify_native.py --selftest (perfect, drift, profile, pointer)
   4. desk doctor    - the release's own structural and connectivity check
-  5. gate           - reported, not fatal: `unverified` is the expected research state,
+  5. paper tests    - offline fills, PnL, stops, limits and persistence
+  6. gate           - reported, not fatal: `unverified` is the expected research state,
                       while key material (`incident`) fails the run
 
 Exit 0 only when every fatal check passes. `--json` prints machine-readable results.
@@ -140,6 +141,19 @@ def main(argv: list[str] | None = None) -> int:
                 str(CHECKOUT / "scripts" / "desk_doctor.py"),
                 "--desk-root",
                 str(DESK),
+            ],
+        ),
+        check_subprocess(
+            "paper desk tests",
+            [
+                sys.executable,
+                "-m",
+                "unittest",
+                "discover",
+                "-s",
+                str(TOOLS.parent / "tests"),
+                "-p",
+                "test_*.py",
             ],
         ),
     ]

@@ -3,6 +3,9 @@
 
 # Generated artifacts: bundles are rebuilt by tools/package_desk.py, check output is CI-only.
 /trading-desk/dist/
+/trading-desk/data/paper-state.json
+/trading-desk/data/paper-state.tmp
+/trading-desk/data/paper-server.log
 /desk-checks.json
 __pycache__/
 *.pyc

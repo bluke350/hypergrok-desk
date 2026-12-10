@@ -17,6 +17,30 @@ The release was written for `/workspace/trading-desk` and `/workspace/hypergrok`
 The checkout itself is never modified, so `git diff refs/tags/v1.10.2` stays empty and the
 release evidence in `desk.md` stays true.
 
+## Paper trading terminal
+
+`paper_desk/` is a local, simulated trading terminal. It reads public Hyperliquid
+`/info` data, walks the visible L2 book for fills, charges a 4.5 bps taker fee, and
+persists its virtual account to `data/paper-state.json`. It has no key loader, no
+`/exchange` route and no account read.
+
+```bash
+cd trading-desk
+python3 paper_desk/server.py --port 8787
+```
+
+Open `http://127.0.0.1:8787`. The terminal covers BTC, ETH, SOL and HYPE, caps paper
+leverage at 3x and positions at 3, and starts with $10,000. Stops and targets are checked
+on each five-second refresh, not by an exchange. **Reset** returns the paper account to
+$10,000.
+
+```bash
+python3 -m unittest discover -s tests -p 'test_*.py'   # offline engine tests
+```
+
+The state and server log are ignored by git. Paper fills are research tooling: they do not
+change the exchange approval gate, provision a key or authorize an order.
+
 ## Running the seven roles without Grok Bot
 
 Grok Bot seats, shared skills and group chats do not exist in this runtime. The release's
@@ -77,9 +101,9 @@ python3 tools/check_all.py          # human summary
 python3 tools/check_all.py --json   # machine-readable
 ```
 
-Runs five checks and exits non-zero on any fatal failure: the release pin (HEAD equals the
+Runs six checks and exits non-zero on any fatal failure: the release pin (HEAD equals the
 pinned tag and `agents/` is unmodified), the preflight suite, the `verify_native` selftest,
-the desk doctor, and the exchange gate. The gate is reported rather than fatal while it is
+the desk doctor, the paper-desk engine tests, and the exchange gate. The gate is reported rather than fatal while it is
 `unverified`, because that is the expected research state; key material found in the desk or
 environment fails the run. Dropping this into CI gives one signal for "is the desk still
 sane and still read-only".
@@ -225,4 +249,6 @@ Read-only: it never writes an entry.
 | `passes/` | labelled role-pass transcripts from `tools/role_pass.py` |
 | `approval-gate.md` | recorded exchange approval coverage; absent or unverified means no key |
 | `dist/` | packaged bundles from `tools/package_desk.py` |
+| `paper_desk/` | local paper-trading engine, public-data API and terminal UI |
+| `tests/` | offline paper-engine tests, also run by `tools/check_all.py` |
 | `tools/` | runner, verifier, gate check, journal query, packager and CI checks; not part of the pinned release |
