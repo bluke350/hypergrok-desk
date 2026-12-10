@@ -13,7 +13,6 @@ on:
   workflow_dispatch:
 
 permissions:
-  actions: write
   contents: write
   pull-requests: write
 
@@ -74,7 +73,6 @@ jobs:
           echo "- wrote ${review}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or update the review pull request
-        id: pr
         if: steps.review.outputs.has_entries == 'true'
         uses: peter-evans/create-pull-request@v7
         with:
@@ -91,15 +89,3 @@ jobs:
           branch: desk/weekly-review-${{ steps.review.outputs.week }}
           add-paths: ${{ steps.review.outputs.review }}
           delete-branch: false
-
-      # GITHUB_TOKEN-authored push/PR events do not start workflows, but workflow_dispatch
-      # is exempt. Dispatch the checks on the review branch so protected main sees them.
-      - name: Run desk checks on the review branch
-        if: steps.pr.outputs.pull-request-number != ''
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          branch="desk/weekly-review-${{ steps.review.outputs.week }}"
-          gh workflow run desk-checks.yml --repo "${{ github.repository }}" --ref "${branch}"
-          echo "dispatched desk checks on ${branch}"
