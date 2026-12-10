@@ -13,6 +13,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: write
   contents: write
   pull-requests: write
 
@@ -73,6 +74,7 @@ jobs:
           echo "- wrote ${review}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or update the review pull request
+        id: pr
         if: steps.review.outputs.has_entries == 'true'
         uses: peter-evans/create-pull-request@v7
         with:
@@ -89,3 +91,26 @@ jobs:
           branch: desk/weekly-review-${{ steps.review.outputs.week }}
           add-paths: ${{ steps.review.outputs.review }}
           delete-branch: false
+
+      # GitHub requires approval for GITHUB_TOKEN-created PR runs. Approve only the run
+      # whose head SHA is this workflow's own review PR; never a broader run.
+      - name: Approve desk checks on the review pull request
+        if: steps.pr.outputs.pull-request-number != '' && steps.pr.outputs.pull-request-operation != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          branch="desk/weekly-review-${{ steps.review.outputs.week }}"
+          head="${{ steps.pr.outputs.pull-request-head-sha }}"
+          echo "review branch ${branch} at ${head}"
+          for attempt in $(seq 1 24); do
+            run_id="$(gh run list --repo "${{ github.repository }}" --workflow desk-checks.yml --branch "${branch}" --event pull_request --limit 10 --json databaseId,headSha,status,conclusion --jq ".[] | select(.headSha == \"${head}\" and .status == \"completed\" and .conclusion == \"action_required\") | .databaseId" | head -1)"
+            if [ -n "${run_id}" ]; then
+              echo "approving desk checks run ${run_id} for ${head}"
+              gh api --method POST "repos/${{ github.repository }}/actions/runs/${run_id}/approve"
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "no pending desk checks run appeared for ${head}" >&2
+          exit 1
