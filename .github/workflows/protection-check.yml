@@ -8,6 +8,7 @@ on:
     branches: [main]
     paths:
       - .github/workflows/desk-checks.yml
+      - .github/workflows/badge-check.yml
       - .github/workflows/protection-check.yml
       - trading-desk/tools/assert_required_checks.py
 
@@ -52,4 +53,7 @@ jobs:
         if: steps.token.outputs.configured == 'true'
         env:
           GH_TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}
-        run: python3 trading-desk/tools/assert_required_checks.py --repo "$GITHUB_REPOSITORY" --branch main
+        run: |
+          python3 trading-desk/tools/assert_required_checks.py --repo "$GITHUB_REPOSITORY" --branch main \
+            --workflow .github/workflows/desk-checks.yml \
+            --workflow .github/workflows/badge-check.yml

@@ -115,15 +115,18 @@ The badges at the top link to the desk and weekly-review workflows:
   `gate, block and journal preflight`.
 - `weekly review` runs the scheduled or manually dispatched review generation. It is not a
   required check.
-- `README badges` checks that the badge URLs in this README return SVG images.
-- `branch protection contract` compares the required checks on `main` with the desk-check
-  job names. It needs a read-only Administration token; see below.
+- `README badges` checks that the badge URLs in this README return SVG images. It runs on
+  every pull request (a required check must report on every PR, not only README changes),
+  on `main` when the README or badge tooling changes, and weekly.
+- `branch protection contract` compares the required checks on `main` with the job names in
+  the desk-check and badge workflows. It needs a read-only Administration token; see below.
 
 Both desk-check jobs write a summary to the run page, naming the failing check and its
 output tail when something goes wrong.
 
-`main` requires both desk-check jobs on every pull request and requires the branch to be
-up to date before merging; administrators are subject to the same rule. The repository is
+`main` requires three checks on every pull request — both desk-check jobs and
+`README badge URLs` — and requires the branch to be up to date before merging;
+administrators are subject to the same rule. The repository is
 public because GitHub Free does not offer branch protection or rulesets for private
 repositories. The badge shows the latest `main` run; the pull request's own checks are on
 the PR.
@@ -139,8 +142,9 @@ gh secret set BRANCH_PROTECTION_TOKEN --repo bluke350/hypergrok-desk
 ```
 
 `trading-desk/tools/assert_required_checks.py` uses it to compare the required checks on
-`main` with the job names in `.github/workflows/desk-checks.yml`. Until the secret exists,
-the workflow skips the live comparison with a warning.
+`main` with the job names in `.github/workflows/desk-checks.yml` and
+`.github/workflows/badge-check.yml`. Until the secret exists, the workflow skips the live
+comparison with a warning.
 
 ## Exchange approval gate
 
