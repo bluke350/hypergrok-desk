@@ -98,8 +98,9 @@ The scheduled `.github/workflows/weekly-review.yml` runs Mondays at 00:15 UTC, r
 not create empty reviews. The job reads the journal only; it never requests a key or
 creates an order. The pull request itself triggers `desk-checks.yml` on its head commit.
 GitHub requires approval for `GITHUB_TOKEN`-created PR runs, so the workflow uses
-`actions: write` to approve only the run whose head SHA matches its own review PR; the
-required checks then run normally. The approval is constrained to that SHA.
+`actions: write` to approve only the required-check runs whose head SHA matches its own
+review PR; the checks then run normally. The approval is constrained to that SHA and
+covers every required workflow, so no required context is left unreported.
 
 Run the workflow manually with **Run workflow** and an optional `week` input
 (`YYYY-Www`, for example `2026-W50`) to regenerate that week's review. An invalid ISO
