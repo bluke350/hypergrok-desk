@@ -1,0 +1,55 @@
+name: branch protection contract
+
+on:
+  schedule:
+    - cron: "45 0 * * 1"
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/desk-checks.yml
+      - .github/workflows/protection-check.yml
+      - trading-desk/tools/assert_required_checks.py
+
+permissions:
+  contents: read
+
+jobs:
+  required-checks:
+    name: required checks match job names
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out the desk
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check for the branch-protection token
+        id: token
+        env:
+          TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}
+        run: |
+          if [ -z "$TOKEN" ]; then
+            echo "::warning::BRANCH_PROTECTION_TOKEN is not configured; skipping the live assertion."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            {
+              echo "## branch protection contract"
+              echo ""
+              echo "**SKIPPED**: \`BRANCH_PROTECTION_TOKEN\` is not configured."
+              echo ""
+              echo "Add a fine-grained PAT with **Administration: Read-only** as an Actions secret."
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compare branch protection with workflow job names
+        if: steps.token.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.BRANCH_PROTECTION_TOKEN }}
+        run: python3 trading-desk/tools/assert_required_checks.py --repo "$GITHUB_REPOSITORY" --branch main

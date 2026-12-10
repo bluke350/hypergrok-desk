@@ -108,19 +108,39 @@ same branch and approval path as the scheduled run.
 
 ## CI status
 
-The badges at the top link to the two workflows:
+The badges at the top link to the desk and weekly-review workflows:
 
 - `desk checks` runs the five-check desk entrypoint on pull requests and on pushes to
   `main`. Its two jobs are the required checks: `pinned release + desk checks` and
   `gate, block and journal preflight`.
 - `weekly review` runs the scheduled or manually dispatched review generation. It is not a
   required check.
+- `README badges` checks that the badge URLs in this README return SVG images.
+- `branch protection contract` compares the required checks on `main` with the desk-check
+  job names. It needs a read-only Administration token; see below.
+
+Both desk-check jobs write a summary to the run page, naming the failing check and its
+output tail when something goes wrong.
 
 `main` requires both desk-check jobs on every pull request and requires the branch to be
 up to date before merging; administrators are subject to the same rule. The repository is
 public because GitHub Free does not offer branch protection or rulesets for private
 repositories. The badge shows the latest `main` run; the pull request's own checks are on
 the PR.
+
+### Branch-protection token
+
+The default `GITHUB_TOKEN` cannot read classic branch protection. Create a fine-grained
+PAT scoped to this repository with **Administration: Read-only**, then store it as an
+Actions secret:
+
+```bash
+gh secret set BRANCH_PROTECTION_TOKEN --repo bluke350/hypergrok-desk
+```
+
+`trading-desk/tools/assert_required_checks.py` uses it to compare the required checks on
+`main` with the job names in `.github/workflows/desk-checks.yml`. Until the secret exists,
+the workflow skips the live comparison with a warning.
 
 ## Exchange approval gate
 
@@ -191,4 +211,4 @@ Read-only: it never writes an entry.
 | `passes/` | labelled role-pass transcripts from `tools/role_pass.py` |
 | `approval-gate.md` | recorded exchange approval coverage; absent or unverified means no key |
 | `dist/` | packaged bundles from `tools/package_desk.py` |
-| `tools/` | runner, verifier, gate check, journal query, packager and CI runner; not part of the pinned release |
+| `tools/` | runner, verifier, gate check, journal query, packager and CI checks; not part of the pinned release |
