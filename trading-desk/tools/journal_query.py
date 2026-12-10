@@ -43,7 +43,7 @@ STAGE_PATTERNS = {
 }
 # A stage is not evidenced when the only mention is a denial: "nothing sent",
 # "NOT SENDABLE", "never filled", "no order was executed".
-NEGATIONS = ("not ", "nothing ", "never ", "no ", "without ", "n't ")
+NEGATIONS = ("not ", "nothing ", "never ", "no ", "absent ", "without ", "n't ")
 
 
 def classify(text: str) -> str:
