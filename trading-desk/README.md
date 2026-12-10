@@ -83,8 +83,19 @@ sane and still read-only".
 
 The repository workflow is `.github/workflows/desk-checks.yml`. It checks out the desk,
 clones the pinned tag beside it, asserts `HEAD` and the tag both equal the pinned commit,
-and runs `check_all.py`. A second job, `gate and block preflight`, runs the preflight suite
-alone so a gate regression is attributed to the gate rather than to the whole desk.
+and runs `check_all.py`. A second job, `gate, block and journal preflight`, runs the
+gate/block preflight suite and the journal stage-detection tests
+(`tools/test_journal_stages.py`), so a gate or negation regression is attributed to that
+job rather than to the whole desk.
+
+The scheduled `.github/workflows/weekly-review.yml` runs Mondays at 00:15 UTC, regenerates
+`reviews/<ISO-week>.md` for the week that just ended with `tools/journal_query.py --week
+<week> --markdown`, and opens or updates a pull request on
+`desk/weekly-review-<week>`. Weeks with no journal entries are skipped, so quiet weeks do
+not create empty reviews. The job reads the journal only; it never requests a key or
+creates an order. Pull requests opened with the workflow `GITHUB_TOKEN` do not trigger the
+`desk-checks` workflow (GitHub suppresses `GITHUB_TOKEN`-authored push and pull-request
+events), so run the checks on the branch before merging if branch protection requires them.
 
 ## Exchange approval gate
 

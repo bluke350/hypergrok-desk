@@ -67,7 +67,7 @@ def field_value(text: str, name: str) -> str | None:
 def stage_evidenced(text: str, stage: str) -> bool:
     """True only when a non-negated mention of the stage appears in the entry."""
     for match in re.finditer(STAGE_PATTERNS[stage], text, re.IGNORECASE):
-        prefix = text[max(0, match.start() - 24) : match.start()]
+        prefix = text[max(0, match.start() - 24) : match.start()].lower()
         if not any(negation in prefix for negation in NEGATIONS):
             return True
     return False

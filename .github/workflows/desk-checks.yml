@@ -69,9 +69,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Separate job so a gate regression is attributed to the gate, not to the whole desk.
+  # Separate job so a gate or journal-negation regression is attributed to that job,
+  # not to the whole desk.
   gate-blocked:
-    name: gate and block preflight
+    name: gate, block and journal preflight
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -99,5 +100,7 @@ jobs:
           test "$tag_sha" = "$HYPERGROK_COMMIT"
           echo "pinned release: $HYPERGROK_TAG @ $head_sha"
 
-      - name: Run gate and block preflight cases
-        run: python3 trading-desk/tools/test_preflight.py -v
+      - name: Run gate, block and journal stage cases
+        run: |
+          python3 trading-desk/tools/test_preflight.py -v
+          python3 trading-desk/tools/test_journal_stages.py -v
