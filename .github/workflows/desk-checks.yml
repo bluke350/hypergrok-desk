@@ -54,12 +54,19 @@ jobs:
           bash scripts/check.sh
 
       - name: Run desk checks
+        id: desk
         run: python3 trading-desk/tools/check_all.py
 
       - name: Capture machine-readable results
         if: always()
         run: |
           python3 trading-desk/tools/check_all.py --json > desk-checks.json || true
+
+      - name: Summarize desk checks
+        if: always()
+        env:
+          DESK_OUTCOME: ${{ steps.desk.outcome }}
+        run: python3 trading-desk/tools/ci_summary.py desk --json desk-checks.json --outcome "$DESK_OUTCOME"
 
       - name: Upload check results
         if: always()
@@ -102,6 +109,14 @@ jobs:
           echo "pinned release: $HYPERGROK_TAG @ $head_sha"
 
       - name: Run gate, block and journal stage cases
+        id: preflight
         run: |
-          python3 trading-desk/tools/test_preflight.py -v
-          python3 trading-desk/tools/test_journal_stages.py -v
+          set -o pipefail
+          python3 trading-desk/tools/test_preflight.py -v 2>&1 | tee preflight.log
+          python3 trading-desk/tools/test_journal_stages.py -v 2>&1 | tee -a preflight.log
+
+      - name: Summarize gate, block and journal preflight
+        if: always()
+        env:
+          PREFLIGHT_OUTCOME: ${{ steps.preflight.outcome }}
+        run: python3 trading-desk/tools/ci_summary.py preflight --log preflight.log --outcome "$PREFLIGHT_OUTCOME"

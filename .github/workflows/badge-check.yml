@@ -1,0 +1,38 @@
+name: README badges
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - trading-desk/README.md
+      - trading-desk/tools/check_badges.py
+      - .github/workflows/badge-check.yml
+  pull_request:
+    paths:
+      - trading-desk/README.md
+      - trading-desk/tools/check_badges.py
+      - .github/workflows/badge-check.yml
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  badge-urls:
+    name: README badge URLs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check out the desk
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check badge URLs
+        run: python3 trading-desk/tools/check_badges.py trading-desk/README.md
