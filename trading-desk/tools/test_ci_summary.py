@@ -260,6 +260,7 @@ class WeeklySummaryTests(unittest.TestCase):
                 pr_number="12",
                 pr_url="https://github.com/bluke350/hypergrok-desk/pull/12",
                 outcome="success",
+                approval_outcome="success",
             )
         )
         self.assertIn("## weekly review", text)
@@ -268,6 +269,41 @@ class WeeklySummaryTests(unittest.TestCase):
         self.assertIn("| Journal entries | 7 |", text)
         self.assertIn("| Review file | trading-desk/reviews/2026-W50.md |", text)
         self.assertIn("[#12](https://github.com/bluke350/hypergrok-desk/pull/12)", text)
+        self.assertIn("| Review PR approval | success |", text)
+
+    def test_approval_outcome_is_reported_verbatim(self) -> None:
+        text = "\n".join(
+            ci_summary.weekly(
+                week="2026-W50",
+                entries="2",
+                has_entries="true",
+                outcome="success",
+                approval_outcome="skipped",
+            )
+        )
+        self.assertIn("| Review PR approval | skipped |", text)
+        self.assertIn("Result: **PASS**", text)
+
+    def test_missing_approval_outcome_is_not_reported(self) -> None:
+        text = "\n".join(
+            ci_summary.weekly(
+                week="2026-W50", entries="2", has_entries="true", outcome="success"
+            )
+        )
+        self.assertIn("| Review PR approval | not reported |", text)
+
+    def test_failed_approval_fails_without_a_job_status(self) -> None:
+        text = "\n".join(
+            ci_summary.weekly(
+                week="2026-W50",
+                entries="2",
+                has_entries="true",
+                outcome="success",
+                approval_outcome="failure",
+            )
+        )
+        self.assertIn("Result: **FAIL** (`review PR approval failure`)", text)
+        self.assertNotIn("Result: **PASS**", text)
 
     def test_no_entries_is_skipped_not_failed(self) -> None:
         text = "\n".join(
@@ -365,6 +401,8 @@ class MainTests(unittest.TestCase):
                 "trading-desk/reviews/2026-W50.md",
                 "--has-entries",
                 "true",
+                "--approval-outcome",
+                "success",
                 "--outcome",
                 "success",
                 "--summary-file",
@@ -373,7 +411,9 @@ class MainTests(unittest.TestCase):
         )
         self.assertEqual(code, 0)
         self.assertIn("wrote weekly summary", out)
-        self.assertIn("## weekly review", summary.read_text(encoding="utf-8"))
+        text = summary.read_text(encoding="utf-8")
+        self.assertIn("## weekly review", text)
+        self.assertIn("| Review PR approval | success |", text)
 
     def test_requires_a_summary_file(self) -> None:
         payload = self.tmp / "desk-checks.json"

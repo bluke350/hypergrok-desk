@@ -119,6 +119,7 @@ jobs:
       # GitHub requires approval for GITHUB_TOKEN-created PR runs. Approve only the run
       # whose head SHA is this workflow's own review PR; never a broader run.
       - name: Approve desk checks on the review pull request
+        id: approve
         if: steps.pr.outputs.pull-request-number != '' && steps.pr.outputs.pull-request-operation != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -150,6 +151,7 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           PR_NUMBER: ${{ steps.pr.outputs.pull-request-number }}
           PR_URL: ${{ steps.pr.outputs.pull-request-url }}
+          APPROVAL_OUTCOME: ${{ steps.approve.outcome }}
         run: |
           python3 trading-desk/tools/ci_summary.py weekly \
             --week "$WEEK" \
@@ -158,5 +160,6 @@ jobs:
             --has-entries "$HAS_ENTRIES" \
             --pr-number "$PR_NUMBER" \
             --pr-url "$PR_URL" \
+            --approval-outcome "$APPROVAL_OUTCOME" \
             --outcome "$OUTCOME" \
             --job-status "$JOB_STATUS"
