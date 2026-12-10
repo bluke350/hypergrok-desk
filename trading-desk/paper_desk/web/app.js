@@ -8,6 +8,8 @@ const COIN_NAMES = { BTC: "Bitcoin", ETH: "Ethereum", SOL: "Solana", HYPE: "Hype
 const INTERVALS = ["1m", "5m", "15m", "1h", "4h"];
 const INTERVAL_HOURS = { "1m": 6, "5m": 24, "15m": 72, "1h": 168, "4h": 720 };
 const FEE_RATE = 0.00045;
+const AUTO_STRATEGY_NAMES = { ema: "EMA 9/21", breakout: "Breakout 20" };
+const AUTO_UNIVERSE_NAMES = { DEX: "DEX movers", ALL: "4 majors", BTC: "BTC", ETH: "ETH", SOL: "SOL", HYPE: "HYPE" };
 
 const S = {
   coin: "BTC",
@@ -258,6 +260,8 @@ function bindEvents() {
   });
 
   $("#autoToggle").addEventListener("click", toggleAuto);
+  $("#autoCoin").addEventListener("change", autoSettingsChanged);
+  $("#autoStrategy").addEventListener("change", autoSettingsChanged);
 
   $("#mobileTradeBar").addEventListener("click", (event) => {
     const side = event.target.closest("[data-mobile-side]");
@@ -593,9 +597,16 @@ function renderAuto() {
   toggle.classList.toggle("active", running);
   toggle.setAttribute("aria-checked", String(running));
   toggle.disabled = S.autoBusy;
+  const mode = auto?.coin || "DEX";
+  const strategy = auto?.strategy || "ema";
+  const coinSelect = $("#autoCoin");
+  const strategySelect = $("#autoStrategy");
+  if (document.activeElement !== coinSelect) coinSelect.value = mode;
+  if (document.activeElement !== strategySelect) strategySelect.value = strategy;
+  $("#autoMeta").textContent = `${AUTO_STRATEGY_NAMES[strategy] || strategy} · ${AUTO_UNIVERSE_NAMES[mode] || mode} · ${auto?.interval || "1m"}`;
   $("#autoStatusRow").classList.toggle("running", running);
   $("#autoStatus").textContent = running ? "RUNNING" : "PAUSED";
-  $("#autoPair").textContent = auto ? `${auto.coin} · ${auto.interval} · ${auto.leverage || 3}x` : "BTC · 1m · 3x";
+  $("#autoPair").textContent = auto ? `${mode} · ${auto.interval} · ${auto.leverage || 3}x cap` : "DEX · 1m · 3x cap";
   $("#autoAction").textContent = fmtAutoAction(auto?.last_action);
   $("#autoSignal").textContent = auto?.last_signal ? auto.last_signal.toUpperCase() : "—";
   const error = auto?.last_error;
@@ -612,14 +623,48 @@ async function toggleAuto() {
     const data = await api("/api/auto", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled, coin: S.coin, interval: "1m" }),
+      body: JSON.stringify({
+        enabled,
+        coin: $("#autoCoin").value || "DEX",
+        strategy: $("#autoStrategy").value || "ema",
+        interval: "1m",
+      }),
     });
     S.auto = data.auto || S.auto;
     if (data.state) applyState(data.state);
     showToast(
       enabled
-        ? `Auto desk running on ${S.auto?.coin || S.coin} · full 3x paper size.`
+        ? `Auto desk running on ${AUTO_UNIVERSE_NAMES[S.auto?.coin] || S.auto?.coin} · full 3x paper size.`
         : "Auto desk paused. Existing positions stay open.",
+      "success"
+    );
+    refreshState();
+  } catch (error) {
+    showToast(error.message, "error");
+  } finally {
+    S.autoBusy = false;
+    renderAuto();
+  }
+}
+
+async function autoSettingsChanged() {
+  if (S.autoBusy) return;
+  const coin = $("#autoCoin").value || "DEX";
+  const strategy = $("#autoStrategy").value || "ema";
+  const enabled = Boolean(S.auto?.enabled);
+  S.autoBusy = true;
+  try {
+    const data = await api("/api/auto", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled, coin, strategy, interval: "1m" }),
+    });
+    S.auto = data.auto || S.auto;
+    if (data.state) applyState(data.state);
+    showToast(
+      enabled
+        ? `Auto desk now scanning ${AUTO_UNIVERSE_NAMES[coin] || coin} with ${AUTO_STRATEGY_NAMES[strategy] || strategy}.`
+        : "Saved. Toggle Auto desk to run this setup.",
       "success"
     );
     refreshState();

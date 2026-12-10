@@ -159,6 +159,39 @@ class HyperliquidMarket:
         key = "snapshot:" + ",".join(selected)
         return self._cached(key, self.cache_ttl, load)
 
+    def universe(self) -> list[dict[str, Any]]:
+        """Return the public perp universe with volume and 24h move, cached for a minute."""
+
+        def load() -> list[dict[str, Any]]:
+            meta, contexts = self._post({"type": "metaAndAssetCtxs"})
+            rows: list[dict[str, Any]] = []
+            for pos, row in enumerate(meta.get("universe") or []):
+                if pos >= len(contexts):
+                    continue
+                name = str(row.get("name") or "")
+                ctx = contexts[pos]
+                try:
+                    mark = float(ctx.get("markPx") or 0)
+                    volume = float(ctx.get("dayNtlVlm") or 0)
+                    prev = float(ctx.get("prevDayPx") or 0)
+                except (TypeError, ValueError):
+                    continue
+                if not name or mark <= 0:
+                    continue
+                rows.append(
+                    {
+                        "name": name,
+                        "mark": mark,
+                        "volume_24h": volume,
+                        "change_24h": (mark / prev - 1) * 100 if prev > 0 else 0.0,
+                        "max_leverage": int(row.get("maxLeverage") or 1),
+                        "sz_decimals": int(row.get("szDecimals") or 0),
+                    }
+                )
+            return rows
+
+        return self._cached("universe", 60.0, load)
+
     def candles(self, coin: str, interval: str, hours: int = 24) -> list[dict[str, Any]]:
         """Return normalized candles for the public chart."""
 

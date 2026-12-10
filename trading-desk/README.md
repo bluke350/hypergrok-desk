@@ -42,7 +42,7 @@ side, `M`/`L` order type, `1`/`2`/`3` leverage, `F` order size, `Ctrl`/`Cmd`+`En
 `?` for the full list. On narrow screens a bottom bar opens the order ticket as a sheet.
 
 ```bash
-python3 -m unittest discover -s tests -p 'test_*.py'   # 25 offline engine tests
+python3 -m unittest discover -s tests -p 'test_*.py'   # 29 offline engine tests
 ```
 
 The state and server log are ignored by git. Paper fills are research tooling: they do not
@@ -51,9 +51,12 @@ change the exchange approval gate, provision a key or authorize an order.
 ## Auto desk
 
 The **Auto desk** toggle runs a paper-only bot in the server process, so it keeps working
-while the page is closed. It reads 1m public candles, uses EMA 9/21, and enters with all
-available paper buying power at the 3x cap. Each entry gets a 15 bps stop and a 45 bps
-target; after a protective exit it waits 60 seconds before considering another entry.
+while the page is closed. It reads 1m public candles and supports two strategies:
+**EMA 9/21** and a **20-bar breakout**. The universe can be the four majors, a single
+coin, or **DEX movers** — up to 16 liquid Hyperliquid perps selected by volume and 24h
+move. Majors use all available paper buying power at the 3x cap. DEX alts use a 50 bps
+stop and are capped by 25% of visible depth and a 0.5% equity risk budget, because thin
+books can gap through a tight stop. After a protective exit the bot waits 60 seconds.
 There is no key, signer or `/exchange` route, and the bot never touches a real account.
 
 ## Remote access

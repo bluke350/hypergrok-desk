@@ -519,6 +519,10 @@ th.num { text-align: right; }
 .auto-status.running { border-color: rgba(74, 222, 128, 0.18); }
 .auto-status.running .auto-dot { background: var(--green); box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.12); animation: pulse 2.2s infinite; }
 .auto-status.running strong { color: var(--green); }
+.auto-controls { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.auto-controls label { display: flex; flex-direction: column; gap: 4px; color: var(--dim); font: 600 8px/1 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+.auto-controls select { width: 100%; min-height: 30px; padding: 6px 7px; border: 1px solid var(--line); border-radius: 7px; outline: 0; background: rgba(5, 9, 14, 0.55); color: var(--text); font: 500 9px/1.2 var(--mono); }
+.auto-controls select:focus { border-color: rgba(103, 232, 249, 0.35); }
 .auto-rows { display: flex; flex-direction: column; margin-top: 4px; }
 .auto-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 8px 0; border-bottom: 1px solid rgba(148, 163, 184, 0.065); }
 .auto-row:last-child { border-bottom: 0; }

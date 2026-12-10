@@ -26,6 +26,7 @@ STARTING_EQUITY = 10_000.0
 STATE_VERSION = 1
 MIN_NOTIONAL = 10.0
 AUTO_INTERVALS = {"1m", "5m", "15m"}
+AUTO_STRATEGIES = {"ema", "breakout"}
 AUTO_STOP_BPS = 15.0
 AUTO_TAKE_BPS = 45.0
 
@@ -81,7 +82,9 @@ class PaperEngine:
             "orders": [],
             "auto": {
                 "enabled": False,
-                "coin": "BTC",
+                "coin": "DEX",
+                "strategy": "ema",
+                "active_coin": None,
                 "interval": "1m",
                 "leverage": MAX_LEVERAGE,
                 "last_run": None,
@@ -110,7 +113,9 @@ class PaperEngine:
                 order.setdefault("status", "working")
             auto = state.setdefault("auto", {})
             auto.setdefault("enabled", False)
-            auto.setdefault("coin", "BTC")
+            auto.setdefault("coin", "ALL")
+            auto.setdefault("strategy", "ema")
+            auto.setdefault("active_coin", None)
             auto.setdefault("interval", "1m")
             auto.setdefault("leverage", MAX_LEVERAGE)
             auto.setdefault("last_run", None)
@@ -834,15 +839,23 @@ class PaperEngine:
         enabled: bool,
         *,
         coin: str | None = None,
+        strategy: str | None = None,
         interval: str | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             auto = self._state["auto"]
             if coin is not None:
                 coin = str(coin).upper().strip()
-                if coin not in self.allowed_coins:
+                if coin not in {"ALL", "DEX"} and coin not in self.allowed_coins:
                     raise PaperError(f"{coin} is outside the paper desk's allowed markets")
                 auto["coin"] = coin
+            if strategy is not None:
+                strategy = str(strategy).lower().strip()
+                if strategy not in AUTO_STRATEGIES:
+                    raise PaperError(
+                        f"auto strategy must be one of {', '.join(sorted(AUTO_STRATEGIES))}"
+                    )
+                auto["strategy"] = strategy
             if interval is not None:
                 interval = str(interval).lower().strip()
                 if interval not in AUTO_INTERVALS:
@@ -855,8 +868,20 @@ class PaperEngine:
             self._save()
             return dict(auto)
 
+    def allow_coin(self, coin: str) -> str:
+        coin = str(coin).upper().strip()
+        if not coin or len(coin) > 20 or not coin.isalnum():
+            raise PaperError("invalid market symbol")
+        with self._lock:
+            self.allowed_coins.add(coin)
+        return coin
+
+    def held_coins(self) -> list[str]:
+        with self._lock:
+            return sorted(self._state["positions"])
+
     def update_auto(self, **fields: Any) -> dict[str, Any]:
-        allowed = {"last_run", "last_signal", "last_action", "last_error"}
+        allowed = {"last_run", "last_signal", "last_action", "last_error", "active_coin"}
         with self._lock:
             auto = self._state["auto"]
             for key, value in fields.items():
