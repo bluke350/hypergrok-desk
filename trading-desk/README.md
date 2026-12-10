@@ -115,9 +115,10 @@ The badges at the top link to the desk and weekly-review workflows:
   `gate, block and journal preflight`.
 - `weekly review` runs the scheduled or manually dispatched review generation. It is not a
   required check.
-- `README badges` checks that the badge URLs in this README return SVG images. It runs on
-  every pull request (a required check must report on every PR, not only README changes),
-  on `main` when the README or badge tooling changes, and weekly.
+- `README badges` checks that the badge URLs in this README return SVG images and runs
+  the checker's own offline tests (`tools/test_badges.py`). It runs on every pull request
+  (a required check must report on every PR, not only README changes), on `main` when the
+  README or badge tooling changes, and weekly.
 - `branch protection contract` compares the required checks on `main` with the job names in
   the desk-check and badge workflows. It needs a read-only Administration token; see below.
 
