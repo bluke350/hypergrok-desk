@@ -32,15 +32,18 @@ DATE_FILE_RE = re.compile(r"^(?P<date>\d{4}-\d{2}-\d{2})\.md$")
 TRADE_RE = re.compile(r"\bHG-\d{8}-\d{2}\b")
 KINDS = ("pass", "limits", "incident", "setup")
 STAGES = ("idea", "evidence", "risk", "approval", "execution", "reconciliation", "review")
-STAGE_MARKERS = {
-    "idea": ("proposal", "idea", "opened"),
-    "evidence": ("brief", "evidence", "research"),
-    "risk": ("risk |", "risk pass", "risk reject", "sign-off", "sizing"),
-    "approval": ("approv",),
-    "execution": ("sent", "execution", "filled", "send"),
-    "reconciliation": ("reconcil",),
-    "review": ("review", "post-trade", "graded"),
+STAGE_PATTERNS = {
+    "idea": r"\b(proposal|idea|opened)\b",
+    "evidence": r"\b(brief|evidence|research)\b",
+    "risk": r"\brisk pass\b|\brisk reject\b|risk \||\bsign-off\b|\bsizing\b",
+    "approval": r"\bapprov",
+    "execution": r"\b(sent|filled|executed)\b|\bexecution\b",
+    "reconciliation": r"\breconcil",
+    "review": r"\breview\b|post-trade|\bgraded\b",
 }
+# A stage is not evidenced when the only mention is a denial: "nothing sent",
+# "NOT SENDABLE", "never filled", "no order was executed".
+NEGATIONS = ("not ", "nothing ", "never ", "no ", "without ", "n't ")
 
 
 def classify(text: str) -> str:
@@ -49,7 +52,9 @@ def classify(text: str) -> str:
         return "pass"
     if "incident" in lowered:
         return "incident"
-    if any(token in lowered for token in ("risk-limits", "risk limits", "limits v")):
+    # Only count a limits change when the entry leads with it; a proposal that merely
+    # cites risk-limits.md is trade evidence, not a change to the limits.
+    if re.match(r"^.{0,40}(risk[- ]limits|limits v\d)", lowered):
         return "limits"
     return "setup"
 
@@ -57,6 +62,15 @@ def classify(text: str) -> str:
 def field_value(text: str, name: str) -> str | None:
     match = re.search(rf"\b{name}\s*:\s*([^·|;]+)", text, re.IGNORECASE)
     return match.group(1).strip() if match else None
+
+
+def stage_evidenced(text: str, stage: str) -> bool:
+    """True only when a non-negated mention of the stage appears in the entry."""
+    for match in re.finditer(STAGE_PATTERNS[stage], text, re.IGNORECASE):
+        prefix = text[max(0, match.start() - 24) : match.start()]
+        if not any(negation in prefix for negation in NEGATIONS):
+            return True
+    return False
 
 
 def iso_week(date_str: str) -> str:
@@ -164,9 +178,8 @@ def trade_summaries(entries: list[dict]) -> dict[str, dict]:
             summary["last"] = max(summary["last"], row["date"])
             if row["date"] not in summary["dates"]:
                 summary["dates"].append(row["date"])
-            lowered = row["text"].lower()
             for stage in STAGES:
-                if any(marker in lowered for marker in STAGE_MARKERS[stage]):
+                if stage_evidenced(row["text"], stage):
                     if stage not in summary["stages"]:
                         summary["stages"].append(stage)
             if row["process"]:
