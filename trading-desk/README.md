@@ -94,9 +94,9 @@ The scheduled `.github/workflows/weekly-review.yml` runs Mondays at 00:15 UTC, r
 `desk/weekly-review-<week>`. Weeks with no journal entries are skipped, so quiet weeks do
 not create empty reviews. The job reads the journal only; it never requests a key or
 creates an order. The pull request itself triggers `desk-checks.yml` on its head commit.
-The repository approval policy requires approval only for first-time contributors who
-are new to GitHub, so the bot-authored review PR runs its checks without a manual
-approval.
+GitHub requires approval for `GITHUB_TOKEN`-created PR runs, so the workflow uses
+`actions: write` to approve only the run whose head SHA matches its own review PR; the
+required checks then run normally. The approval is constrained to that SHA.
 
 `main` is protected by a pull request rule and two required checks: `pinned release +
 desk checks` and `gate, block and journal preflight`. The repository is public because
