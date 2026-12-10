@@ -1,0 +1,9 @@
+# The pinned HyperGrok checkout is a separate repository, cloned by CI.
+/hypergrok/
+
+# Generated artifacts: bundles are rebuilt by tools/package_desk.py, check output is CI-only.
+/trading-desk/dist/
+/desk-checks.json
+__pycache__/
+*.pyc
+.DS_Store

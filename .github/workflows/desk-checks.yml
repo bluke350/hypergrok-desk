@@ -1,0 +1,103 @@
+name: desk checks
+
+# Runs the desk's own CI entrypoint against the pinned HyperGrok release.
+# Layout expected by tools/check_all.py: this repo at the workspace root with the
+# desk in trading-desk/ and the checkout cloned beside it as hypergrok/.
+#
+# Note: check_all.py runs the release's desk_doctor.py, which performs a public
+# Hyperliquid /info read. A Hyperliquid outage can turn this job red even when the
+# desk itself is fine; the failing check is named in the output.
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desk-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    name: pinned release + desk checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HYPERGROK_TAG: v1.10.2
+      HYPERGROK_COMMIT: e9f32dd8ea58749780257cb688b5765762ff61e7
+      HYPERGROK_REPO: https://github.com/galleonlabs/hypergrok-trading-desk.git
+
+    steps:
+      - name: Check out the desk
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Clone and verify the pinned release
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$HYPERGROK_TAG" "$HYPERGROK_REPO" hypergrok
+          cd hypergrok
+          head_sha="$(git rev-parse HEAD)"
+          tag_sha="$(git rev-parse "refs/tags/${HYPERGROK_TAG}^{commit}")"
+          test "$head_sha" = "$HYPERGROK_COMMIT"
+          test "$tag_sha" = "$HYPERGROK_COMMIT"
+          echo "pinned release: $HYPERGROK_TAG @ $head_sha"
+          git diff --exit-code "$HYPERGROK_TAG" -- agents/
+          bash scripts/check.sh
+
+      - name: Run desk checks
+        run: python3 trading-desk/tools/check_all.py
+
+      - name: Capture machine-readable results
+        if: always()
+        run: |
+          python3 trading-desk/tools/check_all.py --json > desk-checks.json || true
+
+      - name: Upload check results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desk-checks
+          path: desk-checks.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Separate job so a gate regression is attributed to the gate, not to the whole desk.
+  gate-blocked:
+    name: gate and block preflight
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HYPERGROK_TAG: v1.10.2
+      HYPERGROK_COMMIT: e9f32dd8ea58749780257cb688b5765762ff61e7
+      HYPERGROK_REPO: https://github.com/galleonlabs/hypergrok-trading-desk.git
+
+    steps:
+      - name: Check out the desk
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Clone and verify the pinned release
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$HYPERGROK_TAG" "$HYPERGROK_REPO" hypergrok
+          cd hypergrok
+          head_sha="$(git rev-parse HEAD)"
+          tag_sha="$(git rev-parse "refs/tags/${HYPERGROK_TAG}^{commit}")"
+          test "$head_sha" = "$HYPERGROK_COMMIT"
+          test "$tag_sha" = "$HYPERGROK_COMMIT"
+          echo "pinned release: $HYPERGROK_TAG @ $head_sha"
+
+      - name: Run gate and block preflight cases
+        run: python3 trading-desk/tools/test_preflight.py -v

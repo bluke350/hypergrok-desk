@@ -1,0 +1,21 @@
+# Risk limits v1 - 2026-12-10 - set by user
+
+- network: none (research desk; no exchange writes)
+- account: none
+- equity basis: not applicable until an account is named in desk.md; then accountValue from clearinghouseState (cross margin summary), read live
+- max risk per trade: 0.5% of equity      # chosen 2026-12-10; loss if the stop is hit
+- max total open risk: 2% of equity       # release template starting point, in force until changed
+- max leverage per market: 3x             # chosen 2026-12-10; never above the exchange max, and never above this
+- max positions: 3                        # release template starting point
+- allowed markets: BTC, ETH, SOL, HYPE     # perps; spot needs an explicit entry
+- stops: mandatory on every entry, on the exchange, not "mental"
+- daily loss stop: -5% of start-of-day equity -> no new risk until the user resets in writing
+- max slippage tolerance at send: 10 bps  # Execution Trader stops if mid moved further
+- correlated cluster limit: majors (BTC, ETH, SOL) count as one cluster; max 2 positions per cluster
+- standing approvals: protective stops (reduce-only), any network - approved 2026-12-10
+- unprotected position deadline: 15m  # then tell the user to fix it in the Hyperliquid app
+- notes:
+  - Engagement level is research: no account, no API wallet, no exchange writes. This file is the policy the desk enforces the day an account is named in desk.md; it does not authorise trading.
+  - Values marked "chosen" are the user's interview answers. The rest are the release template's starting points and stay in force until the user changes them in writing.
+  - Desk ceilings (desk-risk-limits section 0) are 2% per trade, 6% total open risk, 20x leverage and a -10% daily stop. This file is stricter than every one of them.
+  - Standing approvals cover reduce-only protection only. Entries, adds and leverage increases still need approval by ticket id, and no send is possible while the exchange approval gate is unverified.
