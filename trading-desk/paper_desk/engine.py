@@ -8,7 +8,9 @@ public mark price.
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
+import io
 import json
 import os
 import threading
@@ -73,6 +75,7 @@ class PaperEngine:
             "fees_paid": 0.0,
             "positions": {},
             "fills": [],
+            "orders": [],
             "equity_curve": [{"t": now, "v": self.starting_equity}],
         }
 
@@ -87,6 +90,11 @@ class PaperEngine:
                 return None
             if not isinstance(state.get("fills"), list):
                 return None
+            state.setdefault("orders", [])
+            if not isinstance(state["orders"], list):
+                return None
+            for order in state["orders"]:
+                order.setdefault("status", "working")
             return state
         except (OSError, json.JSONDecodeError, TypeError):
             return None
@@ -127,7 +135,11 @@ class PaperEngine:
             margin += notional / max(float(position["leverage"]), 1.0)
         cash = float(self._state["cash"])
         equity = cash + unrealized
-        buying_power = max(0.0, equity * MAX_LEVERAGE - gross)
+        reserved = self._reserved_notional()
+        buying_power = max(0.0, equity * MAX_LEVERAGE - gross - reserved)
+        working_orders = [
+            order for order in self._state.get("orders", []) if order.get("status") == "working"
+        ]
         realized_fills = [fill for fill in self._state["fills"] if fill.get("realized_pnl")]
         wins = sum(1 for fill in realized_fills if float(fill["realized_pnl"]) > 0)
         return {
@@ -139,12 +151,23 @@ class PaperEngine:
             "fees_paid": float(self._state["fees_paid"]),
             "gross_notional": gross,
             "margin_used": margin,
+            "reserved_notional": reserved,
+            "pending_orders": len(working_orders),
             "buying_power": buying_power,
             "return_pct": (equity / self.starting_equity - 1) * 100 if self.starting_equity else 0.0,
             "positions_open": len(self._state["positions"]),
             "closed_fills": len(realized_fills),
             "win_rate": (wins / len(realized_fills) * 100) if realized_fills else None,
         }
+
+    def _reserved_notional(self, exclude_order_id: str | None = None) -> float:
+        """Gross notional reserved by working orders, optionally excluding one."""
+        total = 0.0
+        for order in self._state.get("orders", []):
+            if order.get("status") != "working" or order.get("id") == exclude_order_id:
+                continue
+            total += float(order.get("qty", 0)) * float(order.get("limit_price", 0))
+        return total
 
     def _touch_curve(self, equity: float) -> None:
         curve = self._state["equity_curve"]
@@ -211,12 +234,25 @@ class PaperEngine:
             "notional": filled_notional,
         }
 
-    def _book_fill(self, coin: str, side: str, *, notional: float | None = None, qty: float | None = None) -> dict[str, float]:
+    def _book_fill(
+        self,
+        coin: str,
+        side: str,
+        *,
+        notional: float | None = None,
+        qty: float | None = None,
+        limit: float | None = None,
+    ) -> dict[str, float]:
         try:
             book = self.market.book(coin)
         except Exception as exc:
             raise PaperError(f"order book unavailable: {exc}") from exc
         levels = book.get("asks") if side == "buy" else book.get("bids")
+        if limit is not None:
+            if side == "buy":
+                levels = [(price, size) for price, size in (levels or []) if price <= limit]
+            else:
+                levels = [(price, size) for price, size in (levels or []) if price >= limit]
         return self._walk(levels or [], notional=notional, qty=qty)
 
     # -- orders ------------------------------------------------------------
@@ -272,6 +308,188 @@ class PaperEngine:
                 snapshot=snapshot,
             )
 
+    def place_limit_order(
+        self,
+        coin: str,
+        side: str,
+        notional: float,
+        limit_price: float,
+        *,
+        leverage: float = 1.0,
+        stop_loss: float | None = None,
+        take_profit: float | None = None,
+    ) -> dict[str, Any]:
+        """Place a GTC limit order, filling immediately only if the book crosses."""
+        with self._lock:
+            coin = str(coin).upper().strip()
+            side = str(side).lower().strip()
+            if coin not in self.allowed_coins:
+                raise PaperError(f"{coin} is outside the paper desk's allowed markets")
+            if side not in {"buy", "sell"}:
+                raise PaperError("side must be buy or sell")
+            try:
+                notional = float(notional)
+                leverage = float(leverage)
+                limit_price = float(limit_price)
+            except (TypeError, ValueError) as exc:
+                raise PaperError("notional, limit price and leverage must be numbers") from exc
+            if notional < MIN_NOTIONAL:
+                raise PaperError(f"minimum paper order is ${MIN_NOTIONAL:.0f}")
+            if not 1 <= leverage <= MAX_LEVERAGE:
+                raise PaperError(f"leverage must be between 1x and {MAX_LEVERAGE:.0f}x")
+            if limit_price <= 0:
+                raise PaperError("limit price must be positive")
+            if stop_loss is not None:
+                stop_loss = float(stop_loss)
+                if stop_loss <= 0:
+                    raise PaperError("stop loss must be positive")
+            if take_profit is not None:
+                take_profit = float(take_profit)
+                if take_profit <= 0:
+                    raise PaperError("take profit must be positive")
+            if side == "buy":
+                if stop_loss is not None and stop_loss >= limit_price:
+                    raise PaperError("a long stop loss must sit below the limit price")
+                if take_profit is not None and take_profit <= limit_price:
+                    raise PaperError("a long take profit must sit above the limit price")
+            else:
+                if stop_loss is not None and stop_loss <= limit_price:
+                    raise PaperError("a short stop loss must sit above the limit price")
+                if take_profit is not None and take_profit >= limit_price:
+                    raise PaperError("a short take profit must sit below the limit price")
+
+            qty = notional / limit_price
+            snapshot = self._snapshot(sorted({coin, *self._state["positions"]}))
+            account = self.account(snapshot)
+            if account["equity"] <= 0:
+                raise PaperError("paper equity is exhausted; reset the account")
+            reserve = qty * limit_price
+            if reserve > account["buying_power"] + 1e-6:
+                raise PaperError(
+                    f"order reserves ${reserve:,.0f} but only ${account['buying_power']:,.0f} is available"
+                )
+
+            order = {
+                "id": "ord_" + uuid.uuid4().hex[:10],
+                "created_at": _utc(self.clock()),
+                "coin": coin,
+                "side": side,
+                "qty": qty,
+                "limit_price": limit_price,
+                "notional": reserve,
+                "leverage": leverage,
+                "stop_loss": stop_loss,
+                "take_profit": take_profit,
+                "status": "working",
+            }
+
+            try:
+                fill = self._book_fill(coin, side, qty=qty, limit=limit_price)
+            except PaperError:
+                fill = None
+            if fill:
+                result = self._apply_fill(
+                    coin,
+                    side,
+                    fill,
+                    leverage=leverage,
+                    stop_loss=stop_loss,
+                    take_profit=take_profit,
+                    kind="limit",
+                    snapshot=snapshot,
+                )
+                order["status"] = "filled"
+                order["filled_at"] = _utc(self.clock())
+                order["fill_id"] = result["fill"]["id"]
+                self._state["orders"].append(order)
+                self._prune_orders()
+                self._save()
+                result["order"] = dict(order)
+                return result
+
+            self._state["orders"].append(order)
+            self._prune_orders()
+            self._save()
+            return {
+                "order": dict(order),
+                "fill": None,
+                "position": None,
+                "account": self.account(snapshot),
+            }
+
+    def _match_order(
+        self, order: dict[str, Any], snapshot: dict[str, dict[str, Any]]
+    ) -> dict[str, Any] | None:
+        """Try to fill one working order; leave it working if the book cannot fill it."""
+        try:
+            fill = self._book_fill(
+                order["coin"],
+                order["side"],
+                qty=float(order["qty"]),
+                limit=float(order["limit_price"]),
+            )
+        except PaperError:
+            return None
+        try:
+            result = self._apply_fill(
+                order["coin"],
+                order["side"],
+                fill,
+                leverage=float(order["leverage"]),
+                stop_loss=order.get("stop_loss"),
+                take_profit=order.get("take_profit"),
+                kind="limit",
+                snapshot=snapshot,
+                exclude_order_id=order["id"],
+            )
+        except PaperError:
+            return None
+        order["status"] = "filled"
+        order["filled_at"] = _utc(self.clock())
+        order["fill_id"] = result["fill"]["id"]
+        self._prune_orders()
+        result["account"] = self.account(snapshot)
+        result["order"] = dict(order)
+        self._save()
+        return result
+
+    def check_pending_orders(self) -> list[dict[str, Any]]:
+        """Fill working limits that the public book now crosses."""
+        with self._lock:
+            working = [
+                order
+                for order in self._state.get("orders", [])
+                if order.get("status") == "working"
+            ]
+            if not working:
+                return []
+            coins = {order["coin"] for order in working} | set(self._state["positions"])
+            snapshot = self._snapshot(sorted(coins))
+            filled: list[dict[str, Any]] = []
+            for order in working:
+                result = self._match_order(order, snapshot)
+                if result:
+                    filled.append(result)
+            return filled
+
+    def cancel_order(self, order_id: str) -> dict[str, Any]:
+        with self._lock:
+            order_id = str(order_id or "")
+            for order in self._state.get("orders", []):
+                if order.get("id") == order_id and order.get("status") == "working":
+                    order["status"] = "cancelled"
+                    order["cancelled_at"] = _utc(self.clock())
+                    self._prune_orders()
+                    self._save()
+                    return {"order": dict(order), "account": self.account()}
+            raise PaperError("working order not found")
+
+    def _prune_orders(self) -> None:
+        orders = self._state.get("orders", [])
+        working = [order for order in orders if order.get("status") == "working"]
+        terminal = [order for order in orders if order.get("status") != "working"][-40:]
+        self._state["orders"] = terminal + working
+
     def _apply_fill(
         self,
         coin: str,
@@ -283,6 +501,7 @@ class PaperEngine:
         take_profit: float | None,
         kind: str,
         snapshot: dict[str, dict[str, Any]],
+        exclude_order_id: str | None = None,
     ) -> dict[str, Any]:
         price = fill["price"]
         qty = fill["qty"]
@@ -305,7 +524,8 @@ class PaperEngine:
             for other_coin, position in self._state["positions"].items():
                 if other_coin != coin:
                     gross_other += abs(float(position["size"])) * self._mark(snapshot, other_coin) if other_coin in snapshot else 0.0
-            max_notional = max(0.0, equity * MAX_LEVERAGE - gross_other)
+            reserved_other = self._reserved_notional(exclude_order_id)
+            max_notional = max(0.0, equity * MAX_LEVERAGE - gross_other - reserved_other)
             if abs(new_size) * price > max_notional + 1e-6:
                 raise PaperError(
                     f"order would exceed the {MAX_LEVERAGE:.0f}x paper limit "
@@ -470,6 +690,85 @@ class PaperEngine:
             "opened_at": position.get("opened_at"),
         }
 
+    def _order_row(self, order: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "id": order["id"],
+            "created_at": order["created_at"],
+            "coin": order["coin"],
+            "side": order["side"],
+            "qty": float(order["qty"]),
+            "limit_price": float(order["limit_price"]),
+            "notional": float(order["notional"]),
+            "leverage": float(order["leverage"]),
+            "stop_loss": order.get("stop_loss"),
+            "take_profit": order.get("take_profit"),
+            "status": order.get("status", "working"),
+        }
+
+    def daily_pnl(self) -> list[dict[str, Any]]:
+        """Aggregate fills into UTC days for the paper journal."""
+        buckets: dict[str, dict[str, Any]] = {}
+        for fill in self._state["fills"]:
+            day = str(fill.get("ts", ""))[:10]
+            if len(day) != 10:
+                continue
+            row = buckets.setdefault(
+                day,
+                {
+                    "date": day,
+                    "fills": 0,
+                    "volume_usd": 0.0,
+                    "realized_pnl": 0.0,
+                    "fees": 0.0,
+                    "wins": 0,
+                    "losses": 0,
+                },
+            )
+            realized = float(fill.get("realized_pnl") or 0)
+            row["fills"] += 1
+            row["volume_usd"] += float(fill.get("notional") or 0)
+            row["realized_pnl"] += realized
+            row["fees"] += float(fill.get("fee") or 0)
+            if realized > 0:
+                row["wins"] += 1
+            elif realized < 0:
+                row["losses"] += 1
+        rows: list[dict[str, Any]] = []
+        for row in buckets.values():
+            closed = row["wins"] + row["losses"]
+            rows.append(
+                {
+                    "date": row["date"],
+                    "fills": row["fills"],
+                    "volume_usd": row["volume_usd"],
+                    "realized_pnl": row["realized_pnl"],
+                    "fees": row["fees"],
+                    "net_pnl": row["realized_pnl"] - row["fees"],
+                    "win_rate": (row["wins"] / closed * 100) if closed else None,
+                }
+            )
+        return sorted(rows, key=lambda row: row["date"], reverse=True)
+
+    def daily_pnl_csv(self) -> str:
+        output = io.StringIO()
+        writer = csv.writer(output)
+        writer.writerow(
+            ["date", "fills", "volume_usd", "realized_pnl", "fees", "net_pnl", "win_rate_pct"]
+        )
+        for row in self.daily_pnl():
+            writer.writerow(
+                [
+                    row["date"],
+                    row["fills"],
+                    f"{row['volume_usd']:.8f}",
+                    f"{row['realized_pnl']:.8f}",
+                    f"{row['fees']:.8f}",
+                    f"{row['net_pnl']:.8f}",
+                    "" if row["win_rate"] is None else f"{row['win_rate']:.2f}",
+                ]
+            )
+        return output.getvalue()
+
     def state(self, snapshot: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
         with self._lock:
             snapshot = snapshot or self._snapshot()
@@ -480,13 +779,20 @@ class PaperEngine:
                 for coin, position in self._state["positions"].items()
                 if coin in snapshot
             ]
+            orders = [
+                self._order_row(order)
+                for order in self._state.get("orders", [])
+                if order.get("status") == "working"
+            ]
             return {
                 "as_of": _utc(self.clock()),
                 "mode": "paper",
                 "account": account,
                 "markets": snapshot,
                 "positions": positions,
+                "orders": orders,
                 "fills": list(reversed(self._state["fills"][-50:])),
+                "journal": self.daily_pnl(),
                 "equity_curve": list(self._state["equity_curve"]),
                 "limits": {
                     "max_leverage": MAX_LEVERAGE,

@@ -48,7 +48,13 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- responses ---------------------------------------------------------
 
-    def _headers(self, status: int, content_type: str, length: int) -> None:
+    def _headers(
+        self,
+        status: int,
+        content_type: str,
+        length: int,
+        extra: dict[str, str] | None = None,
+    ) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(length))
@@ -60,11 +66,27 @@ class Handler(BaseHTTPRequestHandler):
             "default-src 'self'; connect-src 'self'; img-src 'self' data:; "
             "style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'",
         )
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
         self.end_headers()
 
     def _json(self, payload: dict, status: int = 200) -> None:
         body = json.dumps(payload, allow_nan=False).encode("utf-8")
         self._headers(status, "application/json; charset=utf-8", len(body))
+        self.wfile.write(body)
+
+    def _raw(
+        self,
+        body: bytes,
+        content_type: str,
+        filename: str | None = None,
+    ) -> None:
+        extra = (
+            {"Content-Disposition": f'attachment; filename="{filename}"'}
+            if filename
+            else None
+        )
+        self._headers(200, content_type, len(body), extra)
         self.wfile.write(body)
 
     def _error(self, status: int, message: str) -> None:
@@ -105,12 +127,21 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 return
             if path == "/api/state":
+                self.server.engine.check_pending_orders()
                 self.server.engine.check_triggers()
                 snapshot = self.server.market.snapshot(list(COINS))
                 state = self.server.engine.state(snapshot)
                 state["feed"] = "Hyperliquid public /info"
                 state["write_path"] = "none"
                 self._json(state)
+                return
+            if path == "/api/journal.csv":
+                body = self.server.engine.daily_pnl_csv().encode("utf-8")
+                self._raw(
+                    body,
+                    "text/csv; charset=utf-8",
+                    "paper-daily-pnl.csv",
+                )
                 return
             if path == "/api/candles":
                 query = parse_qs(parsed.query)
@@ -150,14 +181,33 @@ class Handler(BaseHTTPRequestHandler):
         try:
             payload = self._body()
             if path == "/api/order":
-                result = self.server.engine.place_order(
-                    coin=payload.get("coin", ""),
-                    side=payload.get("side", ""),
-                    notional=payload.get("notional", 0),
-                    leverage=payload.get("leverage", 1),
-                    stop_loss=payload.get("stop_loss"),
-                    take_profit=payload.get("take_profit"),
-                )
+                order_type = str(payload.get("order_type", "market")).lower()
+                if order_type == "limit":
+                    result = self.server.engine.place_limit_order(
+                        coin=payload.get("coin", ""),
+                        side=payload.get("side", ""),
+                        notional=payload.get("notional", 0),
+                        limit_price=payload.get("limit_price", 0),
+                        leverage=payload.get("leverage", 1),
+                        stop_loss=payload.get("stop_loss"),
+                        take_profit=payload.get("take_profit"),
+                    )
+                elif order_type == "market":
+                    result = self.server.engine.place_order(
+                        coin=payload.get("coin", ""),
+                        side=payload.get("side", ""),
+                        notional=payload.get("notional", 0),
+                        leverage=payload.get("leverage", 1),
+                        stop_loss=payload.get("stop_loss"),
+                        take_profit=payload.get("take_profit"),
+                    )
+                else:
+                    raise PaperError("order_type must be market or limit")
+                result["state"] = self._state()
+                self._json({"ok": True, **result})
+                return
+            if path == "/api/cancel":
+                result = self.server.engine.cancel_order(payload.get("order_id", ""))
                 result["state"] = self._state()
                 self._json({"ok": True, **result})
                 return
@@ -184,6 +234,7 @@ class Handler(BaseHTTPRequestHandler):
             self._error(500, "internal paper-desk error")
 
     def _state(self) -> dict:
+        self.server.engine.check_pending_orders()
         self.server.engine.check_triggers()
         snapshot = self.server.market.snapshot(list(COINS))
         state = self.server.engine.state(snapshot)
@@ -191,7 +242,14 @@ class Handler(BaseHTTPRequestHandler):
         state["write_path"] = "none"
         return state
 
-    def _static(self, path: str) -> None:
+    def do_HEAD(self) -> None:  # noqa: N802
+        path = urlparse(self.path).path
+        if path.startswith("/api/"):
+            self._headers(200, "application/json; charset=utf-8", 0)
+            return
+        self._static(path, head_only=True)
+
+    def _static(self, path: str, *, head_only: bool = False) -> None:
         relative = path.lstrip("/") or "index.html"
         root = WEB_ROOT.resolve()
         candidate = (root / relative).resolve()
@@ -208,7 +266,8 @@ class Handler(BaseHTTPRequestHandler):
             content_type += "; charset=utf-8"
         body = candidate.read_bytes()
         self._headers(200, content_type, len(body))
-        self.wfile.write(body)
+        if not head_only:
+            self.wfile.write(body)
 
     def log_message(self, fmt: str, *args) -> None:
         sys.stderr.write(f"[paper] {self.address_string()} {fmt % args}\n")

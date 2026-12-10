@@ -16,11 +16,20 @@ from paper_desk.engine import MAX_LEVERAGE, PaperEngine, PaperError  # noqa: E40
 class FakeMarket:
     def __init__(self) -> None:
         self.price = 100.0
+        self.bid = 100.0
+        self.ask = 100.0
         self.bid_size = 10_000.0
         self.ask_size = 10_000.0
 
     def set_price(self, price: float) -> None:
         self.price = float(price)
+        self.bid = self.price
+        self.ask = self.price
+
+    def set_book(self, bid: float, ask: float) -> None:
+        self.bid = float(bid)
+        self.ask = float(ask)
+        self.price = (self.bid + self.ask) / 2
 
     def snapshot(self, coins: list[str]) -> dict[str, dict]:
         return {
@@ -45,8 +54,8 @@ class FakeMarket:
     def book(self, coin: str) -> dict:
         return {
             "coin": coin,
-            "bids": [(self.price, self.bid_size)],
-            "asks": [(self.price, self.ask_size)],
+            "bids": [(self.bid, self.bid_size)],
+            "asks": [(self.ask, self.ask_size)],
         }
 
 
@@ -164,6 +173,84 @@ class PaperEngineTests(unittest.TestCase):
         self.assertEqual(state["account"]["equity"], 10_000.0)
         self.assertEqual(state["positions"], [])
         self.assertEqual(state["fills"], [])
+        self.assertEqual(state["orders"], [])
+
+    def test_limit_buy_rests_then_fills_when_ask_crosses(self) -> None:
+        result = self.engine.place_limit_order("BTC", "buy", 1_000, 95)
+        self.assertIsNone(result["fill"])
+        self.assertEqual(result["order"]["status"], "working")
+        state = self.engine.state()
+        self.assertEqual(len(state["orders"]), 1)
+        self.assertAlmostEqual(state["account"]["reserved_notional"], 1_000.0)
+        self.assertAlmostEqual(state["account"]["buying_power"], 29_000.0)
+
+        self.market.set_book(94, 94.5)
+        fills = self.engine.check_pending_orders()
+        self.assertEqual(len(fills), 1)
+        self.assertEqual(fills[0]["order"]["status"], "filled")
+        self.assertAlmostEqual(fills[0]["fill"]["price"], 94.5)
+        self.assertAlmostEqual(fills[0]["position"]["entry"], 94.5)
+        self.assertEqual(self.engine.state()["orders"], [])
+
+    def test_limit_sell_rests_then_fills_when_bid_crosses(self) -> None:
+        result = self.engine.place_limit_order("BTC", "sell", 1_000, 105)
+        self.assertIsNone(result["fill"])
+        self.market.set_book(106, 106.5)
+        fills = self.engine.check_pending_orders()
+        self.assertEqual(len(fills), 1)
+        self.assertAlmostEqual(fills[0]["fill"]["price"], 106.0)
+        self.assertEqual(fills[0]["position"]["side"], "short")
+
+    def test_marketable_limit_fills_immediately(self) -> None:
+        result = self.engine.place_limit_order("BTC", "buy", 1_000, 105)
+        self.assertIsNotNone(result["fill"])
+        self.assertEqual(result["order"]["status"], "filled")
+        self.assertAlmostEqual(result["fill"]["price"], 100.0)
+        self.assertEqual(self.engine.state()["orders"], [])
+
+    def test_cancel_limit_releases_reserved_power(self) -> None:
+        result = self.engine.place_limit_order("BTC", "buy", 1_000, 95)
+        cancelled = self.engine.cancel_order(result["order"]["id"])
+        self.assertEqual(cancelled["order"]["status"], "cancelled")
+        state = self.engine.state()
+        self.assertEqual(state["orders"], [])
+        self.assertAlmostEqual(state["account"]["reserved_notional"], 0.0)
+        self.assertAlmostEqual(state["account"]["buying_power"], 30_000.0)
+
+    def test_pending_limit_reserves_capacity(self) -> None:
+        self.engine.place_limit_order("BTC", "buy", 1_000, 95)
+        with self.assertRaisesRegex(PaperError, "paper limit"):
+            self.engine.place_order("BTC", "buy", 29_500)
+
+    def test_limit_order_persists_between_instances(self) -> None:
+        self.engine.place_limit_order("BTC", "buy", 1_000, 95)
+        reloaded = PaperEngine(
+            Path(self.temp.name) / "paper-state.json",
+            self.market,
+            clock=lambda: 1_700_000_100.0,
+        )
+        orders = reloaded.state()["orders"]
+        self.assertEqual(len(orders), 1)
+        self.assertAlmostEqual(orders[0]["limit_price"], 95.0)
+
+    def test_limit_stop_must_be_on_correct_side_of_limit(self) -> None:
+        with self.assertRaisesRegex(PaperError, "below the limit price"):
+            self.engine.place_limit_order("BTC", "buy", 1_000, 95, stop_loss=96)
+
+    def test_daily_pnl_and_csv(self) -> None:
+        self.engine.place_order("BTC", "buy", 1_000)
+        self.market.set_price(110)
+        self.engine.close_position("BTC")
+        rows = self.engine.daily_pnl()
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["date"], "2023-11-14")
+        self.assertEqual(rows[0]["fills"], 2)
+        self.assertAlmostEqual(rows[0]["realized_pnl"], 100.0)
+        self.assertAlmostEqual(rows[0]["fees"], 0.945)
+        self.assertAlmostEqual(rows[0]["net_pnl"], 99.055)
+        csv_text = self.engine.daily_pnl_csv()
+        self.assertIn("date,fills,volume_usd", csv_text)
+        self.assertIn("2023-11-14", csv_text)
 
 
 if __name__ == "__main__":
