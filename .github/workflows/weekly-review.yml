@@ -2,7 +2,8 @@ name: weekly review
 
 # Regenerates the desk's weekly review from the append-only journal and proposes it as a
 # pull request. Runs after the ISO week ends (Mondays 00:15 UTC) and reviews the week that
-# just ended. Weeks with no journal entries produce no branch and no PR.
+# just ended. A manual run can pass `week` (YYYY-Www) to regenerate a past review. Weeks
+# with no journal entries produce no branch and no PR.
 #
 # Read-only: it reads journal/ and writes only trading-desk/reviews/<week>.md. It never
 # requests a key, touches the exchange or creates an order.
@@ -11,6 +12,11 @@ on:
   schedule:
     - cron: "15 0 * * 1"
   workflow_dispatch:
+    inputs:
+      week:
+        description: "ISO week to regenerate (YYYY-Www). Defaults to the week that just ended."
+        required: false
+        type: string
 
 permissions:
   actions: write
@@ -38,11 +44,31 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Regenerate the week that just ended
+      - name: Regenerate the weekly review
         id: review
+        env:
+          REQUESTED_WEEK: ${{ github.event.inputs.week }}
         run: |
           set -euo pipefail
-          week="$(date -u -d '7 days ago' +%G-W%V)"
+          if [ -n "${REQUESTED_WEEK:-}" ]; then
+            week="${REQUESTED_WEEK}"
+          else
+            week="$(date -u -d '7 days ago' +%G-W%V)"
+          fi
+          python3 - "$week" <<'PY'
+          import datetime as dt
+          import re
+          import sys
+
+          value = sys.argv[1]
+          if not re.fullmatch(r"\d{4}-W\d{2}", value):
+              sys.exit(f"invalid week: {value!r}; expected YYYY-Www")
+          year, number = value.split("-W")
+          try:
+              dt.date.fromisocalendar(int(year), int(number), 1)
+          except ValueError:
+              sys.exit(f"invalid ISO week: {value!r}")
+          PY
           review="trading-desk/reviews/${week}.md"
           entries="$(python3 - "$week" <<'PY'
           import json

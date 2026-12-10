@@ -98,6 +98,11 @@ GitHub requires approval for `GITHUB_TOKEN`-created PR runs, so the workflow use
 `actions: write` to approve only the run whose head SHA matches its own review PR; the
 required checks then run normally. The approval is constrained to that SHA.
 
+Run the workflow manually with **Run workflow** and an optional `week` input
+(`YYYY-Www`, for example `2026-W50`) to regenerate that week's review. An invalid ISO
+week fails the run; a week with no journal entries is skipped. The manual run uses the
+same branch and approval path as the scheduled run.
+
 `main` is protected by a pull request rule and two required checks: `pinned release +
 desk checks` and `gate, block and journal preflight`. The repository is public because
 GitHub Free does not offer branch protection or rulesets for private repositories.
