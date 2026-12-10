@@ -116,9 +116,11 @@ jobs:
           add-paths: ${{ steps.review.outputs.review }}
           delete-branch: false
 
-      # GitHub requires approval for GITHUB_TOKEN-created PR runs. Approve only the run
-      # whose head SHA is this workflow's own review PR; never a broader run.
-      - name: Approve desk checks on the review pull request
+      # GitHub requires approval for GITHUB_TOKEN-created PR runs. Approve only the
+      # required-check runs whose head SHA is this workflow's own review PR; never a
+      # broader run. Every required workflow must be approved, or its context is never
+      # reported and the review PR stays blocked.
+      - name: Approve required checks on the review pull request
         id: approve
         if: steps.pr.outputs.pull-request-number != '' && steps.pr.outputs.pull-request-operation != 'none'
         env:
@@ -128,16 +130,40 @@ jobs:
           branch="desk/weekly-review-${{ steps.review.outputs.week }}"
           head="${{ steps.pr.outputs.pull-request-head-sha }}"
           echo "review branch ${branch} at ${head}"
+          declare -A approved=()
           for attempt in $(seq 1 24); do
-            run_id="$(gh run list --repo "${{ github.repository }}" --workflow desk-checks.yml --branch "${branch}" --event pull_request --limit 10 --json databaseId,headSha,status,conclusion --jq ".[] | select(.headSha == \"${head}\" and .status == \"completed\" and .conclusion == \"action_required\") | .databaseId" | head -1)"
-            if [ -n "${run_id}" ]; then
-              echo "approving desk checks run ${run_id} for ${head}"
-              gh api --method POST "repos/${{ github.repository }}/actions/runs/${run_id}/approve"
+            remaining=0
+            for workflow in desk-checks.yml badge-check.yml; do
+              if [ "${approved[$workflow]:-0}" = "1" ]; then
+                continue
+              fi
+              row="$(gh run list --repo "${{ github.repository }}" --workflow "${workflow}" --branch "${branch}" --event pull_request --limit 10 --json databaseId,headSha,status,conclusion --jq ".[] | select(.headSha == \"${head}\") | \"\(.databaseId) \(.status) \(.conclusion)\"" | head -1)"
+              if [ -z "${row}" ]; then
+                remaining=$((remaining + 1))
+                continue
+              fi
+              run_id="${row%% *}"
+              state="${row#* }"
+              status="${state%% *}"
+              conclusion="${state#* }"
+              if [ "${conclusion}" = "action_required" ]; then
+                echo "approving ${workflow} run ${run_id} for ${head}"
+                gh api --method POST "repos/${{ github.repository }}/actions/runs/${run_id}/approve"
+                approved[$workflow]=1
+              elif [ "${status}" = "completed" ] && [ "${conclusion}" = "success" ]; then
+                echo "${workflow} already passed for ${head}"
+                approved[$workflow]=1
+              else
+                remaining=$((remaining + 1))
+              fi
+            done
+            if [ "${remaining}" -eq 0 ]; then
+              echo "required workflows resolved for ${head}"
               exit 0
             fi
             sleep 5
           done
-          echo "no pending desk checks run appeared for ${head}" >&2
+          echo "required workflow runs did not appear or finish for ${head}" >&2
           exit 1
 
       - name: Summarize the weekly review
