@@ -13,6 +13,7 @@ import datetime as dt
 import io
 import json
 import os
+import re
 import threading
 import time
 import uuid
@@ -21,18 +22,42 @@ from typing import Any, Callable, Protocol
 
 FEE_BPS = 4.5
 MAX_LEVERAGE = 3.0
-MAX_POSITIONS = 3
-STARTING_EQUITY = 10_000.0
+MAX_POSITIONS = 5
+STARTING_EQUITY = 100.0
 STATE_VERSION = 1
 MIN_NOTIONAL = 10.0
 AUTO_INTERVALS = {"1m", "5m", "15m"}
-AUTO_STRATEGIES = {"ema", "breakout"}
-AUTO_STOP_BPS = 15.0
-AUTO_TAKE_BPS = 45.0
+AUTO_STRATEGIES = {"ema", "breakout", "auto"}
+AUTO_SIZING = {"normal", "aggressive"}
+# Majors: 75/150 (2R, 2026-12-13). The old 15/45 bracket sat inside one
+# median 15m bar (18-31 bps) and below a 9 bps round-trip fee, so noise
+# stopped most major trades and fees ate the rest (23% wins live). At
+# 75/150 the gated 15m backtest on BTC/ETH/SOL/HYPE went from about
+# -$16k to -$3k on $40k over 30 days, in both halves. Same 2R shape.
+# Risk backstop still caps size at 1% of equity at the stop distance.
+AUTO_STOP_BPS = 75.0
+AUTO_TAKE_BPS = 150.0
+DEFAULT_MAX_DRAWDOWN_PCT = 10.0
+# Public-wallet copy sleeve. Wallets are public addresses (observable on
+# every trader profile); the desk only reads their positions and mirrors
+# them into the paper book. No login, token, key or account is involved.
+COPY_MAX_WALLETS = 3
+COPY_DEFAULT_SCALE = 1.0
+COPY_MIN_SCALE = 0.0
+COPY_MAX_SCALE = 3.0
+_ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
 
 class PaperError(ValueError):
     """A paper order or state transition is not valid."""
+
+
+class AutoConflict(PaperError):
+    """A client tried to save settings from a stale copy of the auto config."""
+
+
+class ResetConflict(PaperError):
+    """A client tried to reset the account from a stale copy of its state."""
 
 
 class MarketSource(Protocol):
@@ -63,6 +88,7 @@ class PaperEngine:
         self.clock = clock
         self._lock = threading.RLock()
         self._state = self._load() or self._fresh()
+        self.last_trigger_errors: list[dict[str, str]] = []
         self._save()
 
     # -- persistence -------------------------------------------------------
@@ -71,6 +97,7 @@ class PaperEngine:
         now = _utc(self.clock())
         return {
             "version": STATE_VERSION,
+            "revision": 0,
             "created_at": now,
             "updated_at": now,
             "starting_equity": self.starting_equity,
@@ -82,8 +109,14 @@ class PaperEngine:
             "orders": [],
             "auto": {
                 "enabled": False,
-                "coin": "DEX",
+                "revision": 0,
+                "coin": "EVERY",
                 "strategy": "ema",
+                "strategy_pick": None,
+                "strategy_reason": None,
+                "strategy_scores": None,
+                "strategy_reviewed_at": None,
+                "sizing": "normal",
                 "active_coin": None,
                 "interval": "1m",
                 "leverage": MAX_LEVERAGE,
@@ -91,6 +124,19 @@ class PaperEngine:
                 "last_signal": None,
                 "last_action": None,
                 "last_error": None,
+                "max_drawdown_pct": DEFAULT_MAX_DRAWDOWN_PCT,
+                "equity_peak": None,
+                "paused_reason": None,
+                "paused_at": None,
+                "paused_drawdown_pct": None,
+                "new_listings": None,
+                "copy_enabled": False,
+                "copy_wallets": [],
+                "copy_scale": COPY_DEFAULT_SCALE,
+                "copy_last_run": None,
+                "copy_last_action": None,
+                "copy_last_error": None,
+                "copy_seen": {},
             },
             "equity_curve": [{"t": now, "v": self.starting_equity}],
         }
@@ -106,6 +152,7 @@ class PaperEngine:
                 return None
             if not isinstance(state.get("fills"), list):
                 return None
+            state.setdefault("revision", 0)
             state.setdefault("orders", [])
             if not isinstance(state["orders"], list):
                 return None
@@ -113,8 +160,14 @@ class PaperEngine:
                 order.setdefault("status", "working")
             auto = state.setdefault("auto", {})
             auto.setdefault("enabled", False)
-            auto.setdefault("coin", "ALL")
+            auto.setdefault("revision", 0)
+            auto.setdefault("coin", "EVERY")
             auto.setdefault("strategy", "ema")
+            auto.setdefault("strategy_pick", None)
+            auto.setdefault("strategy_reason", None)
+            auto.setdefault("strategy_scores", None)
+            auto.setdefault("strategy_reviewed_at", None)
+            auto.setdefault("sizing", "normal")
             auto.setdefault("active_coin", None)
             auto.setdefault("interval", "1m")
             auto.setdefault("leverage", MAX_LEVERAGE)
@@ -122,9 +175,25 @@ class PaperEngine:
             auto.setdefault("last_signal", None)
             auto.setdefault("last_action", None)
             auto.setdefault("last_error", None)
+            auto.setdefault("max_drawdown_pct", DEFAULT_MAX_DRAWDOWN_PCT)
+            auto.setdefault("equity_peak", None)
+            auto.setdefault("paused_reason", None)
+            auto.setdefault("paused_at", None)
+            auto.setdefault("paused_drawdown_pct", None)
+            auto.setdefault("new_listings", None)
+            auto.setdefault("copy_enabled", False)
+            auto.setdefault("copy_wallets", [])
+            auto.setdefault("copy_scale", COPY_DEFAULT_SCALE)
+            auto.setdefault("copy_last_run", None)
+            auto.setdefault("copy_last_action", None)
+            auto.setdefault("copy_last_error", None)
+            auto.setdefault("copy_seen", {})
             return state
         except (OSError, json.JSONDecodeError, TypeError):
             return None
+
+    def _bump_revision(self) -> None:
+        self._state["revision"] = int(self._state.get("revision") or 0) + 1
 
     def _save(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -140,6 +209,34 @@ class PaperEngine:
             return self.market.snapshot(selected)
         except Exception as exc:  # keep the API layer free of provider details
             raise PaperError(f"market data unavailable: {exc}") from exc
+
+    def _ensure_snapshot(
+        self,
+        snapshot: dict[str, dict[str, Any]] | None,
+        coins: list[str],
+    ) -> dict[str, dict[str, Any]]:
+        """Return ``snapshot`` if it covers ``coins``, else fetch the missing ones.
+
+        Lets the server fetch one snapshot per ``/api/state`` request and
+        reuse it for trigger/pending checks instead of re-fetching the whole
+        universe (with every coin's order book) two or three times per poll.
+        When a fetch is needed it covers the caller's coins plus any held
+        coins, matching what ``account``/``_apply_fill`` will look up.
+        """
+        if snapshot is not None and all(coin in snapshot for coin in coins):
+            # Held coins not in `coins` are still looked up by account()/fills
+            # inside close_position; fetch the union only if something held
+            # is actually missing.
+            held = set(self._state.get("positions", {}))
+            if held.issubset(snapshot.keys()):
+                return snapshot
+        needed = sorted(set(coins) | set(self._state.get("positions", {})))
+        fetched = self._snapshot(needed)
+        if snapshot:
+            merged = dict(snapshot)
+            merged.update(fetched)
+            return merged
+        return fetched
 
     def _mark(self, snapshot: dict[str, dict[str, Any]], coin: str) -> float:
         row = snapshot.get(coin)
@@ -218,6 +315,7 @@ class PaperEngine:
         *,
         notional: float | None = None,
         qty: float | None = None,
+        allow_partial: bool = False,
     ) -> dict[str, float]:
         if not levels:
             raise PaperError("the public book is empty; try again")
@@ -253,7 +351,7 @@ class PaperEngine:
             raise PaperError(
                 f"visible book covers only ${covered:,.0f} of ${notional:,.0f}; reduce the size"
             )
-        if qty is not None and remaining_qty > 1e-9:
+        if qty is not None and remaining_qty > 1e-9 and not allow_partial:
             raise PaperError("visible book cannot close the full position; reduce it manually")
         return {
             "qty": filled_qty,
@@ -269,6 +367,7 @@ class PaperEngine:
         notional: float | None = None,
         qty: float | None = None,
         limit: float | None = None,
+        allow_partial: bool = False,
     ) -> dict[str, float]:
         try:
             book = self.market.book(coin)
@@ -280,7 +379,9 @@ class PaperEngine:
                 levels = [(price, size) for price, size in (levels or []) if price <= limit]
             else:
                 levels = [(price, size) for price, size in (levels or []) if price >= limit]
-        return self._walk(levels or [], notional=notional, qty=qty)
+        return self._walk(
+            levels or [], notional=notional, qty=qty, allow_partial=allow_partial
+        )
 
     # -- orders ------------------------------------------------------------
 
@@ -293,6 +394,7 @@ class PaperEngine:
         leverage: float = 1.0,
         stop_loss: float | None = None,
         take_profit: float | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             coin = str(coin).upper().strip()
@@ -333,6 +435,7 @@ class PaperEngine:
                 take_profit=take_profit,
                 kind="market",
                 snapshot=snapshot,
+                meta=meta,
             )
 
     def place_limit_order(
@@ -436,6 +539,7 @@ class PaperEngine:
 
             self._state["orders"].append(order)
             self._prune_orders()
+            self._bump_revision()
             self._save()
             return {
                 "order": dict(order),
@@ -480,7 +584,9 @@ class PaperEngine:
         self._save()
         return result
 
-    def check_pending_orders(self) -> list[dict[str, Any]]:
+    def check_pending_orders(
+        self, snapshot: dict[str, dict[str, Any]] | None = None
+    ) -> list[dict[str, Any]]:
         """Fill working limits that the public book now crosses."""
         with self._lock:
             working = [
@@ -491,7 +597,8 @@ class PaperEngine:
             if not working:
                 return []
             coins = {order["coin"] for order in working} | set(self._state["positions"])
-            snapshot = self._snapshot(sorted(coins))
+            needed = sorted(coins)
+            snapshot = self._ensure_snapshot(snapshot, needed)
             filled: list[dict[str, Any]] = []
             for order in working:
                 result = self._match_order(order, snapshot)
@@ -507,6 +614,7 @@ class PaperEngine:
                     order["status"] = "cancelled"
                     order["cancelled_at"] = _utc(self.clock())
                     self._prune_orders()
+                    self._bump_revision()
                     self._save()
                     return {"order": dict(order), "account": self.account()}
             raise PaperError("working order not found")
@@ -529,6 +637,7 @@ class PaperEngine:
         kind: str,
         snapshot: dict[str, dict[str, Any]],
         exclude_order_id: str | None = None,
+        meta: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         price = fill["price"]
         qty = fill["qty"]
@@ -605,6 +714,8 @@ class PaperEngine:
                 new_leverage = leverage
                 action = "flip"
             previous = current or {}
+            profile = (meta or {}).get("profile") or previous.get("profile")
+            source_wallet = (meta or {}).get("source_wallet") or previous.get("source_wallet")
             self._state["positions"][coin] = {
                 "coin": coin,
                 "size": new_size,
@@ -613,6 +724,8 @@ class PaperEngine:
                 "stop_loss": stop_loss if stop_loss is not None else previous.get("stop_loss"),
                 "take_profit": take_profit if take_profit is not None else previous.get("take_profit"),
                 "opened_at": previous.get("opened_at") or _utc(self.clock()),
+                "profile": profile,
+                "source_wallet": source_wallet,
             }
             if abs(new_size) <= 1e-12:
                 self._state["positions"].pop(coin, None)
@@ -630,9 +743,14 @@ class PaperEngine:
             "kind": kind if kind != "market" else action,
             "leverage": leverage,
         }
+        if meta:
+            record["meta"] = {
+                str(key): value for key, value in meta.items() if value is not None
+            }
         self._state["fills"].append(record)
         del self._state["fills"][:-200]
         self._state["updated_at"] = _utc(self.clock())
+        self._bump_revision()
         self._save()
         position = self._state["positions"].get(coin)
         return {
@@ -641,15 +759,29 @@ class PaperEngine:
             "account": self.account(snapshot),
         }
 
-    def close_position(self, coin: str, *, reason: str = "manual") -> dict[str, Any]:
+    def close_position(
+        self,
+        coin: str,
+        *,
+        reason: str = "manual",
+        allow_partial: bool = False,
+        snapshot: dict[str, dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
         with self._lock:
             coin = str(coin).upper().strip()
             position = self._state["positions"].get(coin)
             if not position:
                 raise PaperError(f"no open {coin} position")
-            snapshot = self._snapshot(sorted({coin, *self._state["positions"]}))
+            snapshot = self._ensure_snapshot(
+                snapshot, sorted({coin, *self._state["positions"]})
+            )
             side = "sell" if float(position["size"]) > 0 else "buy"
-            fill = self._book_fill(coin, side, qty=abs(float(position["size"])))
+            fill = self._book_fill(
+                coin,
+                side,
+                qty=abs(float(position["size"])),
+                allow_partial=allow_partial,
+            )
             return self._apply_fill(
                 coin,
                 side,
@@ -661,15 +793,18 @@ class PaperEngine:
                 snapshot=snapshot,
             )
 
-    def check_triggers(self) -> list[dict[str, Any]]:
+    def check_triggers(
+        self, snapshot: dict[str, dict[str, Any]] | None = None
+    ) -> list[dict[str, Any]]:
         """Close positions whose mark crossed their paper stop or target."""
 
         with self._lock:
             coins = list(self._state["positions"])
             if not coins:
                 return []
-            snapshot = self._snapshot(coins)
+            snapshot = self._ensure_snapshot(snapshot, coins)
             closed: list[dict[str, Any]] = []
+            errors: list[dict[str, str]] = []
             for coin in coins:
                 position = self._state["positions"].get(coin)
                 if not position:
@@ -690,7 +825,18 @@ class PaperEngine:
                     elif target is not None and mark <= float(target):
                         reason = "take_profit"
                 if reason:
-                    closed.append(self.close_position(coin, reason=reason))
+                    # Thin alt books often cover only part of a position. Take
+                    # what is visible and leave the rest protected; a failed
+                    # protective close must never take the whole state feed down.
+                    try:
+                        closed.append(
+                            self.close_position(
+                                coin, reason=reason, allow_partial=True, snapshot=snapshot
+                            )
+                        )
+                    except PaperError as exc:
+                        errors.append({"coin": coin, "reason": reason, "error": str(exc)})
+            self.last_trigger_errors = errors
             return closed
 
     # -- read models -------------------------------------------------------
@@ -715,6 +861,8 @@ class PaperEngine:
             "stop_loss": position.get("stop_loss"),
             "take_profit": position.get("take_profit"),
             "opened_at": position.get("opened_at"),
+            "profile": position.get("profile"),
+            "source_wallet": position.get("source_wallet") or ((position.get("meta") or {}).get("source_wallet") if isinstance(position.get("meta"), dict) else None),
         }
 
     def _order_row(self, order: dict[str, Any]) -> dict[str, Any]:
@@ -814,11 +962,13 @@ class PaperEngine:
             return {
                 "as_of": _utc(self.clock()),
                 "mode": "paper",
+                "revision": int(self._state.get("revision") or 0),
                 "account": account,
                 "markets": snapshot,
                 "positions": positions,
                 "orders": orders,
                 "auto": dict(self._state["auto"]),
+                "trigger_errors": list(self.last_trigger_errors),
                 "fills": list(reversed(self._state["fills"][-50:])),
                 "journal": self.daily_pnl(),
                 "equity_curve": list(self._state["equity_curve"]),
@@ -841,12 +991,36 @@ class PaperEngine:
         coin: str | None = None,
         strategy: str | None = None,
         interval: str | None = None,
+        sizing: str | None = None,
+        max_drawdown_pct: float | None = None,
+        copy_enabled: bool | None = None,
+        copy_wallets: Any = None,
+        copy_scale: float | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any]:
         with self._lock:
             auto = self._state["auto"]
+            current_revision = int(auto.get("revision") or 0)
+            if expected_revision is not None and int(expected_revision) != current_revision:
+                raise AutoConflict(
+                    "Auto settings changed elsewhere; refresh the desk before saving"
+                )
+            before_settings = (
+                auto.get("enabled"),
+                auto.get("coin"),
+                auto.get("strategy"),
+                auto.get("interval"),
+                auto.get("sizing"),
+                auto.get("max_drawdown_pct"),
+                auto.get("copy_enabled"),
+                tuple(auto.get("copy_wallets") or []),
+                auto.get("copy_scale"),
+            )
+            was_enabled = bool(auto.get("enabled"))
+            before = (auto.get("coin"), auto.get("strategy"), auto.get("interval"))
             if coin is not None:
                 coin = str(coin).upper().strip()
-                if coin not in {"ALL", "DEX"} and coin not in self.allowed_coins:
+                if coin not in {"ALL", "DEX", "NEW", "EVERY"} and coin not in self.allowed_coins:
                     raise PaperError(f"{coin} is outside the paper desk's allowed markets")
                 auto["coin"] = coin
             if strategy is not None:
@@ -861,12 +1035,180 @@ class PaperEngine:
                 if interval not in AUTO_INTERVALS:
                     raise PaperError(f"auto interval must be one of {', '.join(sorted(AUTO_INTERVALS))}")
                 auto["interval"] = interval
+            if sizing is not None:
+                sizing = str(sizing).lower().strip()
+                if sizing not in AUTO_SIZING:
+                    raise PaperError(f"auto sizing must be one of {', '.join(sorted(AUTO_SIZING))}")
+                auto["sizing"] = sizing
+            if max_drawdown_pct is not None:
+                try:
+                    max_drawdown_pct = float(max_drawdown_pct)
+                except (TypeError, ValueError) as exc:
+                    raise PaperError("max drawdown must be a number") from exc
+                if not 0 <= max_drawdown_pct <= 90:
+                    raise PaperError("max drawdown must be between 0 and 90 percent")
+                auto["max_drawdown_pct"] = max_drawdown_pct
+            if copy_enabled is not None:
+                auto["copy_enabled"] = bool(copy_enabled)
+            if copy_wallets is not None:
+                if isinstance(copy_wallets, str):
+                    raw_wallets = [part for part in copy_wallets.replace(";", ",").split(",") if part.strip()]
+                elif isinstance(copy_wallets, (list, tuple)):
+                    raw_wallets = list(copy_wallets)
+                else:
+                    raise PaperError("copy wallets must be a list of public addresses")
+                cleaned: list[str] = []
+                for raw in raw_wallets:
+                    address = str(raw or "").strip().lower()
+                    if not address or address in cleaned:
+                        continue
+                    if not _ADDRESS_RE.match(address):
+                        raise PaperError(
+                            "copy wallets must be public 0x addresses (40 hex chars); "
+                            "never paste keys, tokens or passwords"
+                        )
+                    cleaned.append(address)
+                if len(cleaned) > COPY_MAX_WALLETS:
+                    raise PaperError(f"at most {COPY_MAX_WALLETS} copy wallets")
+                if cleaned != list(auto.get("copy_wallets") or []):
+                    # A new target must not inherit the old target's open
+                    # mirrors or cooldowns; start its seen-set empty.
+                    auto["copy_seen"] = {}
+                    auto["copy_last_action"] = None
+                auto["copy_wallets"] = cleaned
+            if copy_scale is not None:
+                try:
+                    copy_scale = float(copy_scale)
+                except (TypeError, ValueError) as exc:
+                    raise PaperError("copy scale must be a number") from exc
+                if not COPY_MIN_SCALE <= copy_scale <= COPY_MAX_SCALE:
+                    raise PaperError(
+                        f"copy scale must be between {COPY_MIN_SCALE:g} and {COPY_MAX_SCALE:g}"
+                    )
+                auto["copy_scale"] = copy_scale
             auto["enabled"] = bool(enabled)
             auto["leverage"] = MAX_LEVERAGE
             auto["last_error"] = None
+            if (auto.get("coin"), auto.get("strategy"), auto.get("interval")) != before:
+                # A different universe, rule or timeframe invalidates the
+                # agent's previous pick; it will score the new setup next tick.
+                auto["strategy_pick"] = None
+                auto["strategy_reason"] = None
+                auto["strategy_scores"] = None
+                auto["strategy_reviewed_at"] = None
+            if auto["enabled"] and not was_enabled:
+                # A fresh run baselines its own peak; resetting only on the
+                # off-to-on edge keeps a settings change from hiding a loss.
+                auto["equity_peak"] = None
+                auto["paused_reason"] = None
+                auto["paused_at"] = None
+                auto["paused_drawdown_pct"] = None
+            after_settings = (
+                auto.get("enabled"),
+                auto.get("coin"),
+                auto.get("strategy"),
+                auto.get("interval"),
+                auto.get("sizing"),
+                auto.get("max_drawdown_pct"),
+                auto.get("copy_enabled"),
+                tuple(auto.get("copy_wallets") or []),
+                auto.get("copy_scale"),
+            )
+            if after_settings != before_settings:
+                auto["revision"] = current_revision + 1
             self._state["updated_at"] = _utc(self.clock())
             self._save()
             return dict(auto)
+
+    def note_auto_equity(self, equity: float) -> dict[str, Any] | None:
+        """Track the auto run's equity peak and halt it at the set drawdown.
+
+        Returns the halt result when the guard fires, otherwise None. The
+        guard flattens paper positions so an unattended loss cannot compound.
+        """
+        with self._lock:
+            auto = self._state["auto"]
+            if not auto.get("enabled"):
+                return None
+            try:
+                equity = float(equity)
+            except (TypeError, ValueError):
+                return None
+            if equity <= 0:
+                return None
+            peak = auto.get("equity_peak")
+            changed = False
+            if peak is None or equity > float(peak):
+                auto["equity_peak"] = equity
+                peak = equity
+                changed = True
+            try:
+                threshold = float(auto.get("max_drawdown_pct") or 0)
+            except (TypeError, ValueError):
+                threshold = 0.0
+            drawdown = max(0.0, (float(peak) - equity) / float(peak) * 100)
+            if threshold > 0 and drawdown + 1e-9 >= threshold:
+                return self._halt(
+                    reason="drawdown_pause",
+                    signal="auto pause",
+                    paused_reason=(
+                        f"auto-paused at {drawdown:.2f}% drawdown "
+                        f"(limit {threshold:.2f}%)"
+                    ),
+                    paused_drawdown_pct=drawdown,
+                )
+            if changed:
+                self._state["updated_at"] = _utc(self.clock())
+                self._save()
+            return None
+
+    def kill_switch(self) -> dict[str, Any]:
+        """Pause auto, cancel working limits and flatten every paper position."""
+        with self._lock:
+            return self._halt(reason="kill_switch", signal="kill switch")
+
+    def _halt(
+        self,
+        *,
+        reason: str,
+        signal: str,
+        paused_reason: str | None = None,
+        paused_drawdown_pct: float | None = None,
+    ) -> dict[str, Any]:
+        """Shared hard stop: clear auto, cancel, flatten, then optionally note why."""
+        with self._lock:
+            auto = self._state["auto"]
+            auto["enabled"] = False
+            auto["active_coin"] = None
+            auto["last_signal"] = signal
+            auto["last_error"] = None
+            auto["paused_reason"] = paused_reason
+            auto["paused_at"] = _utc(self.clock()) if paused_reason else None
+            auto["paused_drawdown_pct"] = paused_drawdown_pct
+            cancelled: list[str] = []
+            for order in self._state.get("orders", []):
+                if order.get("status") == "working":
+                    order["status"] = "cancelled"
+                    order["cancelled_at"] = _utc(self.clock())
+                    cancelled.append(order["id"])
+            self._prune_orders()
+            self._state["updated_at"] = _utc(self.clock())
+            self._bump_revision()
+            self._save()
+
+            closed: list[dict[str, Any]] = []
+            errors: list[dict[str, str]] = []
+            for coin in list(self._state["positions"]):
+                try:
+                    closed.append(self.close_position(coin, reason=reason))
+                except PaperError as exc:
+                    errors.append({"coin": coin, "error": str(exc)})
+            return {
+                "auto": dict(auto),
+                "closed": closed,
+                "cancelled_orders": cancelled,
+                "errors": errors,
+            }
 
     def allow_coin(self, coin: str) -> str:
         coin = str(coin).upper().strip()
@@ -880,8 +1222,28 @@ class PaperEngine:
         with self._lock:
             return sorted(self._state["positions"])
 
+    def all_fills(self) -> list[dict[str, Any]]:
+        """Full fill ledger, oldest first, for reports beyond the API's 50-fill window."""
+        with self._lock:
+            return list(self._state["fills"])
+
     def update_auto(self, **fields: Any) -> dict[str, Any]:
-        allowed = {"last_run", "last_signal", "last_action", "last_error", "active_coin"}
+        allowed = {
+            "last_run",
+            "last_signal",
+            "last_action",
+            "last_error",
+            "active_coin",
+            "new_listings",
+            "strategy_pick",
+            "strategy_reason",
+            "strategy_scores",
+            "strategy_reviewed_at",
+            "copy_last_run",
+            "copy_last_action",
+            "copy_last_error",
+            "copy_seen",
+        }
         with self._lock:
             auto = self._state["auto"]
             for key, value in fields.items():
@@ -890,7 +1252,20 @@ class PaperEngine:
             self._save()
             return dict(auto)
 
-    def reset(self) -> None:
+    @property
+    def revision(self) -> int:
         with self._lock:
+            return int(self._state.get("revision") or 0)
+
+    def reset(self, expected_revision: int | None = None) -> None:
+        with self._lock:
+            current = int(self._state.get("revision") or 0)
+            if expected_revision is not None and int(expected_revision) != current:
+                raise ResetConflict(
+                    "Paper account changed elsewhere; refresh the desk before resetting"
+                )
             self._state = self._fresh()
+            # Keep the token monotonic across a reset so a tab holding the
+            # pre-reset revision can never match the fresh account.
+            self._state["revision"] = current + 1
             self._save()

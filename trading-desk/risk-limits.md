@@ -6,10 +6,10 @@
 - max risk per trade: 0.5% of equity      # chosen 2026-12-10; loss if the stop is hit
 - max total open risk: 2% of equity       # release template starting point, in force until changed
 - max leverage per market: 3x             # chosen 2026-12-10; never above the exchange max, and never above this
-- max positions: 3                        # release template starting point
+- max positions: 5                        # user changed 2026-12-14 (was 3)
 - allowed markets: BTC, ETH, SOL, HYPE     # perps; spot needs an explicit entry
 - stops: mandatory on every entry, on the exchange, not "mental"
-- daily loss stop: -5% of start-of-day equity -> no new risk until the user resets in writing
+- daily loss stop: -10% of start-of-day equity -> no new risk until the user resets in writing  # user changed 2026-12-14 (was -5%); also the desk auto-pause limit
 - max slippage tolerance at send: 10 bps  # Execution Trader stops if mid moved further
 - correlated cluster limit: majors (BTC, ETH, SOL) count as one cluster; max 2 positions per cluster
 - standing approvals: protective stops (reduce-only), any network - approved 2026-12-10
