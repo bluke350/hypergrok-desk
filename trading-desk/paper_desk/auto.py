@@ -28,6 +28,11 @@ AUTO_HOURS = {"1m": 2, "5m": 6, "15m": 12}
 # entries, so the desk scans all three candle intervals every tick instead
 # of only the chosen one. Cached candle reads keep this cheap.
 SCAN_INTERVALS = ("1m", "5m", "15m")
+SCOUT_STATUS = "scout-agent.json"
+SCOUT_FRESH_CROSS_BONUS = 25.0
+SCOUT_NEW_LISTING_BONUS = 10.0
+SCOUT_TOP_MOVER_BONUS = 5.0
+SCOUT_MAX_AGE_SECONDS = 600.0
 MAJORS = ("BTC", "ETH", "SOL", "HYPE")
 STABLES = {"USDC", "USDT", "DAI", "USDE", "FDUSD", "PYUSD"}
 DEX_MIN_VOLUME = 500_000.0
@@ -738,6 +743,48 @@ class AutoTrader:
         self.engine.update_auto(copy_last_run=now_iso, copy_last_error=None)
         return None
 
+    def _scout_boosts(self) -> dict[str, float]:
+        """Read scout-agent findings and return a per-coin score bonus.
+
+        Advisory only. Fresh scout crosses/new listings get priority so the
+        auto desk explores where the scout sees movement. Stale or missing
+        scout data returns an empty map (fail-soft).
+        """
+        path = self.engine.state_path.parent / SCOUT_STATUS
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, TypeError):
+            return {}
+        if not isinstance(payload, dict):
+            return {}
+        checked = payload.get("checked_at")
+        try:
+            ts = dt.datetime.fromisoformat(str(checked).replace("Z", "+00:00")).timestamp()
+        except (TypeError, ValueError):
+            return {}
+        if time.time() - ts > SCOUT_MAX_AGE_SECONDS:
+            return {}
+        boosts: dict[str, float] = {}
+        for finding in payload.get("findings") or []:
+            if not isinstance(finding, dict):
+                continue
+            coin = str(finding.get("coin") or "").upper()
+            if not coin:
+                continue
+            bonus = SCOUT_TOP_MOVER_BONUS
+            if finding.get("fresh_cross"):
+                bonus += SCOUT_FRESH_CROSS_BONUS
+            flags = finding.get("flags") or []
+            reason = str(finding.get("reason") or "")
+            if "new_listing" in flags or reason == "new_listing":
+                bonus += SCOUT_NEW_LISTING_BONUS
+            boosts[coin] = max(boosts.get(coin, 0.0), float(bonus))
+        for coin in payload.get("new_listings") or []:
+            name = str(coin).upper()
+            if name:
+                boosts[name] = max(boosts.get(name, 0.0), SCOUT_NEW_LISTING_BONUS)
+        return boosts
+
     def step(self) -> dict[str, Any] | None:
         cfg = self.engine.auto_config()
         if not cfg.get("enabled"):
@@ -968,8 +1015,10 @@ class AutoTrader:
             for coin, analysis in analyses.items()
             if coin not in positions
         ]
+        scout_boosts = self._scout_boosts()
         candidates.sort(
-            key=lambda item: item[1].get("score", item[1]["strength"]), reverse=True
+            key=lambda item: item[1].get("score", item[1]["strength"]) + scout_boosts.get(item[0], 0.0),
+            reverse=True,
         )
         # Multi-interval scan: pool fresh-cross candidates from the other two
         # intervals ahead of primary trend-following entries. Exits, brackets
@@ -999,7 +1048,7 @@ class AutoTrader:
                         other["interval"] = other_interval
                         cross_pool.append((coin, other))
             cross_pool.sort(
-                key=lambda item: item[1].get("score", item[1]["strength"]),
+                key=lambda item: item[1].get("score", item[1]["strength"]) + scout_boosts.get(item[0], 0.0),
                 reverse=True,
             )
         seen_candidates: set[str] = set()

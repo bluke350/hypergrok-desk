@@ -1,8 +1,11 @@
 """Forward-review math shared by ``tools/forward_review.py`` and the server.
 
-The report rebuilds closed round trips from the paper fill ledger. Only entries
-tagged ``meta.profile = "new"`` by the auto desk are counted, so DEX, major and
-manual fills cannot flatter the NEW-rule sample.
+The report rebuilds closed round trips from the paper fill ledger. The
+headline verdict counts only entries tagged ``meta.profile = "new"`` by the
+auto desk, so DEX, major and manual fills cannot flatter the NEW-rule sample.
+A separate breakdown summarizes every closed trade by profile and by coin,
+so the coins the desk actually trades are visible without changing the
+NEW-rule verdict.
 
 Read-only: no exchange writes and no key access.
 """
@@ -186,6 +189,44 @@ def new_trades(fills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [trade for trade in closed_trades(fills) if trade.get("profile") == "new"]
 
 
+def _profile_label(trade: dict[str, Any]) -> str:
+    profile = trade.get("profile")
+    return str(profile) if profile else "untagged"
+
+
+def _group_summaries(
+    trades: list[dict[str, Any]], equity: float, key
+) -> dict[str, Any]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for trade in trades:
+        groups.setdefault(str(key(trade)), []).append(trade)
+    return {
+        name: summarize(rows, equity) for name, rows in sorted(groups.items())
+    }
+
+
+def breakdown(trades: list[dict[str, Any]], equity: float) -> dict[str, Any]:
+    """Summarize every closed trade overall, by profile and by coin.
+
+    This sits beside the NEW-rule verdict: it covers DEX, major, copy and
+    untagged/manual trades too, so a narrow NEW-only sample cannot hide
+    what the rest of the desk is doing. Untagged entries are grouped under
+    ``"untagged"`` rather than dropped.
+    """
+    return {
+        "overall": summarize(trades, equity),
+        "by_profile": _group_summaries(trades, equity, _profile_label),
+        "by_coin": _group_summaries(
+            trades, equity, lambda trade: str(trade.get("coin") or "unknown")
+        ),
+        "by_strategy": _group_summaries(
+            trades,
+            equity,
+            lambda trade: str(trade.get("strategy") or "unknown"),
+        ),
+    }
+
+
 def snapshot(
     fills: list[dict[str, Any]],
     *,
@@ -193,8 +234,13 @@ def snapshot(
     baseline_names: tuple[str, ...] = ("late", "early"),
     min_trades: int = 20,
 ) -> dict[str, Any]:
-    """Return a JSON-safe forward-review snapshot for the UI and the CLI."""
-    trades = new_trades(fills)
+    """Return a JSON-safe forward-review snapshot for the UI and the CLI.
+
+    ``summary``/``baseline``/``verdict``/``trades`` stay NEW-only (the XTEN
+    day 15-45 comparison); ``breakdown`` covers all closed trades.
+    """
+    all_trades = closed_trades(fills)
+    trades = [trade for trade in all_trades if trade.get("profile") == "new"]
     summary = summarize(trades, equity)
     baselines = {
         name: baseline_view(name, len(trades), equity) for name in baseline_names
@@ -215,4 +261,5 @@ def snapshot(
         "min_trades": min_trades,
         "verdict": verdict,
         "trades": trades,
+        "breakdown": breakdown(all_trades, equity),
     }

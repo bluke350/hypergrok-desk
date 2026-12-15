@@ -147,6 +147,25 @@ class OllamaClient:
         return text
 
 
+def _parse_llm_json(text: str) -> dict[str, Any] | None:
+    """Best-effort parse of a JSON object from model output."""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    # accept a plain JSON object or an object wrapped in text/fences
+    candidates = [raw]
+    if "{" in raw and "}" in raw:
+        candidates.append(raw[raw.find("{"): raw.rfind("}") + 1])
+    for cand in candidates:
+        try:
+            obj = json.loads(cand)
+        except Exception:
+            continue
+        if isinstance(obj, dict):
+            return obj
+    return None
+
+
 def enrich_llm(
     llm_state: Any,
     client: Any,
@@ -162,6 +181,9 @@ def enrich_llm(
 
     Preserves the previous summary when disabled or throttled; records an
     error (and still stamps ``checked_at`` to throttle retries) on failure.
+
+    If the model returns JSON with ``summary``/``action``/``reason``, those
+    fields are stored. Otherwise the whole reply is stored as ``summary``.
     """
     state: dict[str, Any] = dict(llm_state) if isinstance(llm_state, dict) else {}
     state.setdefault("provider", "ollama")
@@ -176,8 +198,17 @@ def enrich_llm(
     if last is not None and now_ts - last < min_seconds:
         return state
     try:
-        summary = client.complete(system, user)
-        state["summary"] = " ".join(str(summary).split()).strip()[:cap]
+        text = client.complete(system, user)
+        parsed = _parse_llm_json(text)
+        if parsed:
+            summary = parsed.get("summary") if parsed.get("summary") is not None else text
+            state["summary"] = " ".join(str(summary).split()).strip()[:cap]
+            action = parsed.get("action")
+            state["recommendation"] = " ".join(str(action).split()).strip().lower()[:60] if action else None
+            reason = parsed.get("reason")
+            state["recommendation_reason"] = " ".join(str(reason).split()).strip()[:300] if reason else None
+        else:
+            state["summary"] = " ".join(str(text).split()).strip()[:cap]
         state["error"] = None
         state["model"] = getattr(client, "model_name", state.get("model", DEFAULT_MODEL))
     except Exception as exc:  # fail-soft: rule-based output stays untouched

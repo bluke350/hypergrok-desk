@@ -1,0 +1,9 @@
+{
+  "checked_at": "2026-12-15T11:40:44Z",
+  "last_error": null,
+  "min_age_days": 15.0,
+  "note": "no perp listed after XTEN has reached 15 days",
+  "reference": "XTEN",
+  "runs": {},
+  "version": 1
+}

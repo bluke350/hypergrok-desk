@@ -1067,6 +1067,28 @@ function renderForward() {
       expected
     )} at this sample.`;
   }
+  const allEl = $("#forwardAll");
+  if (allEl) {
+    const wide = review?.breakdown || {};
+    const overall = wide.overall || {};
+    const allTrades = Number(overall.trades || 0);
+    if (!allTrades) {
+      allEl.textContent = "All closed trades: none yet.";
+    } else {
+      const fmtGroup = (groups, limit) =>
+        Object.entries(groups || {})
+          .sort((a, b) => Number(b[1].trades || 0) - Number(a[1].trades || 0))
+          .slice(0, limit)
+          .map(([name, row]) => `${name} ${row.trades} · ${fmtSigned(Number(row.net || 0))}`)
+          .join(" · ");
+      const byProfile = fmtGroup(wide.by_profile, 5);
+      const byCoin = fmtGroup(wide.by_coin, 5);
+      allEl.textContent =
+        `All closed trades: ${allTrades} · net ${fmtSigned(Number(overall.net || 0))}` +
+        (byProfile ? ` | profile: ${byProfile}` : "") +
+        (byCoin ? ` | coins: ${byCoin}` : "");
+    }
+  }
 }
 
 function notifyScoutCrosses() {

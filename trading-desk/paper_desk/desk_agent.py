@@ -238,7 +238,34 @@ def _record_action(status: dict[str, Any], action: dict[str, Any]) -> None:
     status["last_action_at"] = action["ts"]
 
 
-def apply_safe_fixes(engine, market, metrics: dict[str, Any], status: dict[str, Any], *, auto_trader=None) -> list[dict[str, Any]]:
+LLM_SAFE_ACTIONS = {"hold", "none", "cut_sizing", "slow_interval", "halve_copy_scale"}
+
+
+def _normalize_llm_action(value: object) -> str | None:
+    action = " ".join(str(value or "").split()).strip().lower()
+    if not action:
+        return None
+    aliases = {
+        "cut size": "cut_sizing",
+        "cut sizing": "cut_sizing",
+        "reduce_size": "cut_sizing",
+        "reduce_sizing": "cut_sizing",
+        "sizing_down": "cut_sizing",
+        "slow interval": "slow_interval",
+        "slower_interval": "slow_interval",
+        "increase_interval": "slow_interval",
+        "halve copy": "halve_copy_scale",
+        "halve_copy": "halve_copy_scale",
+        "reduce_copy": "halve_copy_scale",
+        "copy_scale_down": "halve_copy_scale",
+        "no_action": "hold",
+        "none": "hold",
+    }
+    action = aliases.get(action, action)
+    return action if action in LLM_SAFE_ACTIONS else None
+
+
+def apply_safe_fixes(engine, market, metrics: dict[str, Any], status: dict[str, Any], *, auto_trader=None, llm_action: str | None = None) -> list[dict[str, Any]]:
     """Apply only fail-safe, de-risking fixes. Returns actions taken."""
     taken: list[dict[str, Any]] = []
     auto = engine.auto_config()
@@ -308,16 +335,28 @@ def apply_safe_fixes(engine, market, metrics: dict[str, Any], status: dict[str, 
                 current = engine.auto_config()
                 changes: dict[str, Any] = {}
                 label = ""
-                if current.get("sizing") == "aggressive":
-                    changes = {"sizing": "normal"}; label = "improve_sizing_down"
-                elif churn_bad and current.get("interval") in SLOWER_INTERVAL:
-                    changes = {"interval": SLOWER_INTERVAL[current["interval"]]}; label = "improve_interval_slower"
-                elif fee_bad and current.get("interval") in SLOWER_INTERVAL:
-                    changes = {"interval": SLOWER_INTERVAL[current["interval"]]}; label = "improve_interval_slower"
-                elif current.get("copy_enabled") and float(current.get("copy_scale") or 0) > COPY_SCALE_MIN_EFFECTIVE:
-                    changes = {"copy_scale": round(max(COPY_SCALE_MIN_EFFECTIVE, float(current["copy_scale"]) / 2), 4)}; label = "improve_copy_scale_down"
-                elif losing and current.get("interval") in SLOWER_INTERVAL:
-                    changes = {"interval": SLOWER_INTERVAL[current["interval"]]}; label = "improve_interval_slower"
+                source = "rules"
+                llm_choice = _normalize_llm_action(llm_action)
+                # Use Ollama recommendation when it picks a safe de-risk action
+                # that can actually be applied now. Otherwise fall back to rules.
+                if llm_choice == "cut_sizing" and current.get("sizing") == "aggressive":
+                    changes = {"sizing": "normal"}; label = "improve_sizing_down"; source = "ollama"
+                elif llm_choice == "slow_interval" and current.get("interval") in SLOWER_INTERVAL:
+                    changes = {"interval": SLOWER_INTERVAL[current["interval"]]}; label = "improve_interval_slower"; source = "ollama"
+                elif llm_choice == "halve_copy_scale" and current.get("copy_enabled") and float(current.get("copy_scale") or 0) > COPY_SCALE_MIN_EFFECTIVE:
+                    changes = {"copy_scale": round(max(COPY_SCALE_MIN_EFFECTIVE, float(current["copy_scale"]) / 2), 4)}; label = "improve_copy_scale_down"; source = "ollama"
+
+                if not changes:
+                    if current.get("sizing") == "aggressive":
+                        changes = {"sizing": "normal"}; label = "improve_sizing_down"
+                    elif churn_bad and current.get("interval") in SLOWER_INTERVAL:
+                        changes = {"interval": SLOWER_INTERVAL[current["interval"]]}; label = "improve_interval_slower"
+                    elif fee_bad and current.get("interval") in SLOWER_INTERVAL:
+                        changes = {"interval": SLOWER_INTERVAL[current["interval"]]}; label = "improve_interval_slower"
+                    elif current.get("copy_enabled") and float(current.get("copy_scale") or 0) > COPY_SCALE_MIN_EFFECTIVE:
+                        changes = {"copy_scale": round(max(COPY_SCALE_MIN_EFFECTIVE, float(current["copy_scale"]) / 2), 4)}; label = "improve_copy_scale_down"
+                    elif losing and current.get("interval") in SLOWER_INTERVAL:
+                        changes = {"interval": SLOWER_INTERVAL[current["interval"]]}; label = "improve_interval_slower"
                 if changes and label:
                     engine.set_auto(
                         bool(current.get("enabled")),
@@ -332,9 +371,12 @@ def apply_safe_fixes(engine, market, metrics: dict[str, Any], status: dict[str, 
                         "changes": changes,
                         "recent_net_after_fees": metrics.get("recent_net_after_fees"),
                         "recent_auto_flips": metrics.get("recent_auto_flips"),
+                        "source": source,
+                        "llm_recommendation": llm_choice,
                     }
                     taken.append(action)
                     _record_action(status, action)
+                    status["last_llm_action"] = {"ts": action["ts"], "action": label, "source": source, "llm_recommendation": llm_choice}
                     if auto_trader is not None:
                         auto_trader.wake()
             except Exception as exc:
@@ -366,13 +408,10 @@ def check_once(engine, market, *, status_path: Path, auto_trader=None, now: floa
         }
         status["metrics"] = metrics
         status["recommendations"] = recommend(metrics, state)
-        actions = apply_safe_fixes(engine, market, metrics, status, auto_trader=auto_trader)
-        status["last_actions"] = actions
         status["last_error"] = None
         status["checked_at"] = _now()
-        # Advisory local-LLM summary only (never orders/config). Fail-soft:
-        # any LLM error is recorded under status["llm"] and the rule-based
-        # checks above are already complete.
+        # Local LLM recommendation (advisory). It can suggest one safe de-risk
+        # action; apply_safe_fixes only applies actions that are already safe.
         try:
             prompt_payload = {
                 "health": status["health"],
@@ -381,15 +420,16 @@ def check_once(engine, market, *, status_path: Path, auto_trader=None, now: floa
                     "recent_copy_closes", "recent_auto_flips", "recent_losses",
                     "recent_realized_pnl", "recent_fees", "recent_net_after_fees",
                     "recent_pnl_by_profile", "positions_open", "sizing", "interval",
-                    "paused_reason",
+                    "copy_scale", "copy_enabled", "paused_reason",
                 )},
                 "recommendations": [r["code"] + ": " + r["message"] for r in status["recommendations"]],
+                "allowed_actions": ["hold", "cut_sizing", "slow_interval", "halve_copy_scale"],
             }
             status["llm"] = llm_local.enrich_llm(
                 status.get("llm"),
                 llm_client,
-                "You are a summarizer for a PAPER trading desk monitor. Summarize ONLY the provided paper metrics in 2-3 brief sentences: overall status, the biggest risk, and what to watch next. No orders, no config instructions, no invented numbers.",
-                "Summarize this paper desk snapshot:\n" + json.dumps(prompt_payload, sort_keys=True),
+                "You are an advisor for a PAPER trading desk monitor. Reply with JSON only: {\"summary\":\"2-3 short sentences\",\"action\":\"hold|cut_sizing|slow_interval|halve_copy_scale\",\"reason\":\"short reason\"}. Pick one action from allowed_actions. Use hold when no safe de-risk change is needed. Never suggest orders, leverage, or risk increases. No invented numbers.",
+                "Review this paper desk snapshot and return JSON only:\n" + json.dumps(prompt_payload, sort_keys=True),
                 now_ts=now,
                 now_iso=status["checked_at"],
                 parse_iso=_parse_iso,
@@ -397,6 +437,12 @@ def check_once(engine, market, *, status_path: Path, auto_trader=None, now: floa
             )
         except Exception as exc:  # enrich_llm never raises; belt-and-braces
             status["llm"] = {"enabled": bool(getattr(llm_client, "enabled", False)), "provider": "ollama", "error": str(exc)[:300]}
+
+        llm_action = None
+        if isinstance(status.get("llm"), dict):
+            llm_action = status["llm"].get("recommendation")
+        actions = apply_safe_fixes(engine, market, metrics, status, auto_trader=auto_trader, llm_action=llm_action)
+        status["last_actions"] = actions
     except Exception as exc:
         status["last_error"] = str(exc)
         status["checked_at"] = _now()

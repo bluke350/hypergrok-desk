@@ -32,15 +32,34 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from paper_desk.review import (  # noqa: E402
     STARTING_EQUITY,
     baseline_view,
+    breakdown,
     closed_trades,
     summarize,
     timestamp,
 )
 
 
+def _print_group(title: str, groups: dict[str, Any]) -> None:
+    print(title)
+    if not groups:
+        print("  (none)")
+        return
+    for name in sorted(groups, key=lambda key: -groups[key].get("trades", 0)):
+        row = groups[name]
+        win = row.get("win_rate")
+        win_text = f"{win:.0f}% wins" if win is not None else "no wins yet"
+        print(
+            f"  {name:<12} {row['trades']:>3} trades · {win_text:<10} · "
+            f"net ${row['net']:+,.2f} · avg ${row['avg_net']:+,.2f}/trade"
+            if row.get("avg_net") is not None
+            else f"  {name:<12} {row['trades']:>3} trades · {win_text} · net ${row['net']:+,.2f}"
+        )
+
+
 def print_report(
     state: dict[str, Any],
     new_trades: list[dict[str, Any]],
+    all_trades: list[dict[str, Any]],
     open_new: list[dict[str, Any]],
     baseline_names: list[str],
     args: argparse.Namespace,
@@ -131,17 +150,32 @@ def print_report(
 
     if summary["trades"] < args.min_trades:
         print(
-            f"verdict: INSUFFICIENT SAMPLE — {summary['trades']} closed trade(s), "
-            f"need {args.min_trades}. Do not judge the rule on this yet."
+            f"verdict (NEW rule only): INSUFFICIENT SAMPLE — {summary['trades']} closed trade(s), "
+            f"need {args.min_trades}. Do not judge the NEW rule on this yet."
         )
     else:
         base = baseline_view("late", summary["trades"], equity)
         delta = summary["net"] - base["expected_at_sample"]
         direction = "better" if delta > 0 else "worse"
         print(
-            f"verdict: {summary['trades']} closed trades vs the late-window baseline; "
+            f"verdict (NEW rule only): {summary['trades']} closed trades vs the late-window baseline; "
             f"observed net is ${delta:+,.2f} {direction} than expected."
         )
+    print()
+    wide = breakdown(all_trades, equity)
+    overall = wide["overall"]
+    win = overall.get("win_rate")
+    print("All closed trades (every profile and coin):")
+    print(
+        f"  overall: {overall['trades']} trades · "
+        f"{f'{win:.0f}% wins' if win is not None else 'no wins yet'} · "
+        f"net ${overall['net']:+,.2f} · fees ${overall['fees']:,.2f}"
+    )
+    _print_group("  by profile:", wide["by_profile"])
+    _print_group("  by coin:", wide["by_coin"])
+    _print_group("  by strategy:", wide["by_strategy"])
+    print("  Note: only the NEW-rule verdict above uses the XTEN baseline.")
+    print("  The breakdown has no baseline; it shows what each group did.")
     if args.legacy_since:
         print(
             f"legacy inclusion: untagged entries since {args.legacy_since} on "
@@ -252,7 +286,7 @@ def main(argv: list[str] | None = None) -> int:
             break
 
     baseline_names = ["late", "early"] if args.baseline == "both" else [args.baseline]
-    print_report(state, new_trades, open_new, baseline_names, args)
+    print_report(state, new_trades, all_trades, open_new, baseline_names, args)
 
     if args.json:
         curve = state.get("equity_curve") or []
@@ -266,6 +300,8 @@ def main(argv: list[str] | None = None) -> int:
                 for name in baseline_names
             },
             "trades": new_trades,
+            "all_trades": all_trades,
+            "breakdown": breakdown(all_trades, equity),
             "open_new": open_new,
         }
         Path(args.json).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
