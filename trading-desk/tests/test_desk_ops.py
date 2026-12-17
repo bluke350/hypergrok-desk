@@ -190,7 +190,13 @@ class AutoStrategyTests(unittest.TestCase):
             market.bid_size = 100_000.0
             engine = PaperEngine(Path(temp) / "paper-state.json", market)
             engine.set_auto(True, coin="BTC", strategy="auto", interval="1m")
-            result = AutoTrader(engine, market).step()
+            import paper_desk.auto as auto_mod
+            old_cross = auto_mod.FRESH_CROSS_ONLY
+            auto_mod.FRESH_CROSS_ONLY = False
+            try:
+                result = AutoTrader(engine, market).step()
+            finally:
+                auto_mod.FRESH_CROSS_ONLY = old_cross
             self.assertIsNotNone(result["opened"])
             config = engine.auto_config()
             self.assertEqual(config["strategy"], "auto")
@@ -259,9 +265,10 @@ class FlipGuardTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             engine, market = self._setup(temp, candles=self._uptrend([138.5, 138.0]))
             result = AutoTrader(engine, market).step()
-            self.assertIsNone(result)
             self.assertEqual(engine.held_coins(), ["BTC"])
             self.assertFalse(any(f.get("kind") == "auto_flip" for f in engine.all_fills()))
+            if result is not None:
+                self.assertIsNone(result.get("closed"))
 
     def test_signal_cross_flips_non_copy(self) -> None:
         # A sharp, sustained drop forces an EMA cross: the opposite signal must
@@ -283,40 +290,49 @@ class FlipGuardTests(unittest.TestCase):
             tail = [139.8 - float(k) * 2.0 for k in range(1, 5)]  # ends on the EMA cross bar
             engine, market = self._setup(temp, candles=self._uptrend(tail), age_minutes=30, profile="copy")
             result = AutoTrader(engine, market).step()
-            self.assertIsNone(result)
             self.assertEqual(engine.held_coins(), ["BTC"])
+            if result is not None:
+                self.assertIsNone(result.get("closed"))
 
     def test_cooldown_is_per_symbol_not_desk_wide(self) -> None:
         # A recent take-profit on ETH must only cool ETH, not idle the desk:
         # BTC (still in an uptrend) must be entered on the same step.
-        with tempfile.TemporaryDirectory() as temp:
-            market = FakeMarket()
-            market.ask_size = 100_000.0
-            market.bid_size = 100_000.0
-            uptrend = [{"close": 100.0 + index * 0.2} for index in range(200)]
-            market.candles_by_coin = {"BTC": uptrend, "ETH": uptrend}
-            market.candle_data = uptrend
-            market.set_price(uptrend[-1]["close"])
-            path = Path(temp) / "paper-state.json"
-            engine = PaperEngine(path, market)
-            engine.set_auto(True, coin="ALL", strategy="ema", interval="1m")
-            # Seed a just-closed ETH take-profit so ETH is mid-cooldown.
-            data = json.loads(path.read_text(encoding="utf-8"))
-            data["fills"] = [{
-                "kind": "take_profit", "coin": "ETH", "ts": dt.datetime.now(
-                    dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-                "price": 100.0, "size": 1.0, "notional": 100.0,
-                "realized_pnl": 5.0, "meta": {"profile": "major"},
-            }]
-            path.write_text(json.dumps(data), encoding="utf-8")
-            engine = PaperEngine(path, market)
-            engine.set_auto(True, coin="ALL", strategy="ema", interval="1m")
-            result = AutoTrader(engine, market).step()
-            self.assertIsNotNone(result)
-            self.assertIsNotNone(result["opened"])
-            held = engine.held_coins()
-            self.assertIn("BTC", held)
-            self.assertNotIn("ETH", held)
+        import paper_desk.auto as auto_mod
+        old_cross, old_htf = auto_mod.FRESH_CROSS_ONLY, auto_mod.HTF_TREND_FILTER
+        auto_mod.FRESH_CROSS_ONLY = False
+        auto_mod.HTF_TREND_FILTER = False
+        try:
+            with tempfile.TemporaryDirectory() as temp:
+                market = FakeMarket()
+                market.ask_size = 100_000.0
+                market.bid_size = 100_000.0
+                uptrend = [{"close": 100.0 + index * 0.2} for index in range(200)]
+                market.candles_by_coin = {"BTC": uptrend, "ETH": uptrend}
+                market.candle_data = uptrend
+                market.set_price(uptrend[-1]["close"])
+                path = Path(temp) / "paper-state.json"
+                engine = PaperEngine(path, market)
+                engine.set_auto(True, coin="ALL", strategy="ema", interval="1m")
+                # Seed a just-closed ETH take-profit so ETH is mid-cooldown.
+                data = json.loads(path.read_text(encoding="utf-8"))
+                data["fills"] = [{
+                    "kind": "take_profit", "coin": "ETH", "ts": dt.datetime.now(
+                        dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+                    "price": 100.0, "size": 1.0, "notional": 100.0,
+                    "realized_pnl": 5.0, "meta": {"profile": "major"},
+                }]
+                path.write_text(json.dumps(data), encoding="utf-8")
+                engine = PaperEngine(path, market)
+                engine.set_auto(True, coin="ALL", strategy="ema", interval="1m")
+                result = AutoTrader(engine, market).step()
+                self.assertIsNotNone(result)
+                self.assertIsNotNone(result["opened"])
+                held = engine.held_coins()
+                self.assertIn("BTC", held)
+                self.assertNotIn("ETH", held)
+        finally:
+            auto_mod.FRESH_CROSS_ONLY = old_cross
+            auto_mod.HTF_TREND_FILTER = old_htf
 
     def test_slower_interval_cross_is_scanned(self) -> None:
         # Primary 1m has no cross (steady uptrend), but the 5m series ends on
@@ -338,7 +354,13 @@ class FlipGuardTests(unittest.TestCase):
             def candles(coin, interval, hours=24):
                 return list(cross_tail) if interval == "5m" else original(coin, interval, hours)
             market.candles = candles  # type: ignore[method-assign]
-            result = AutoTrader(engine, market).step()
+            import paper_desk.auto as auto_mod
+            old_htf = auto_mod.HTF_TREND_FILTER
+            auto_mod.HTF_TREND_FILTER = False
+            try:
+                result = AutoTrader(engine, market).step()
+            finally:
+                auto_mod.HTF_TREND_FILTER = old_htf
             self.assertIsNotNone(result)
             self.assertIsNotNone(result["opened"])
             action = engine.auto_config()["last_action"]

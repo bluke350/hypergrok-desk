@@ -104,17 +104,17 @@ class PaperEngineTests(unittest.TestCase):
         self.assertEqual(state["positions"], [])
         self.assertEqual(state["fills"], [])
 
-    def test_default_starting_equity_is_100(self) -> None:
-        # The product default (no explicit capital) is a $100 paper account:
-        # $300 buying power at the 3x cap, and reset() returns to $100.
+    def test_default_starting_equity_is_1000(self) -> None:
+        # The product default (no explicit capital) is a $1000 paper account:
+        # $3000 buying power at the 3x cap, and reset() returns to $1000.
         with tempfile.TemporaryDirectory() as temp:
             engine = PaperEngine(Path(temp) / "paper-state.json", FakeMarket())
             state = engine.state()
-            self.assertEqual(state["account"]["starting_equity"], 100.0)
-            self.assertEqual(state["account"]["equity"], 100.0)
-            self.assertEqual(state["account"]["buying_power"], 300.0)
+            self.assertEqual(state["account"]["starting_equity"], 1000.0)
+            self.assertEqual(state["account"]["equity"], 1000.0)
+            self.assertEqual(state["account"]["buying_power"], 3000.0)
             engine.reset()
-            self.assertEqual(engine.state()["account"]["equity"], 100.0)
+            self.assertEqual(engine.state()["account"]["equity"], 1000.0)
 
     def test_market_buy_fills_and_marks(self) -> None:
         result = self.engine.place_order("BTC", "buy", 1_000)
@@ -170,13 +170,17 @@ class PaperEngineTests(unittest.TestCase):
         with self.assertRaisesRegex(PaperError, "paper limit"):
             self.engine.place_order("BTC", "buy", 30_001)
 
-    def test_rejects_sixth_position(self) -> None:
-        self.engine.allow_coin("XRP")
-        self.engine.allow_coin("ADA")
-        for coin in ("BTC", "ETH", "SOL", "HYPE", "XRP"):
+    def test_rejects_eleventh_position(self) -> None:
+        coins = ["BTC", "ETH", "SOL", "HYPE"] + [f"C{i}" for i in range(MAX_POSITIONS - 4)]
+        for coin in coins:
+            if coin not in {"BTC", "ETH", "SOL", "HYPE"}:
+                self.engine.allow_coin(coin)
+        for coin in coins:
             self.engine.place_order(coin, "buy", 100)
+        extra = "EXTRA"
+        self.engine.allow_coin(extra)
         with self.assertRaisesRegex(PaperError, f"at most {MAX_POSITIONS} positions"):
-            self.engine.place_order("ADA", "buy", 100)
+            self.engine.place_order(extra, "buy", 100)
 
     def test_rejects_stop_on_wrong_side(self) -> None:
         with self.assertRaisesRegex(PaperError, "stop loss must sit below"):
@@ -330,7 +334,13 @@ class PaperEngineTests(unittest.TestCase):
         self.market.candle_data = [{"close": 90.0 + i * 0.1} for i in range(60)]
         self.market.set_price(self.market.candle_data[-1]["close"])
         self.engine.set_auto(True, coin="BTC", interval="1m")
-        result = AutoTrader(self.engine, self.market).step()
+        import paper_desk.auto as auto_mod
+        old_cross = auto_mod.FRESH_CROSS_ONLY
+        auto_mod.FRESH_CROSS_ONLY = False
+        try:
+            result = AutoTrader(self.engine, self.market).step()
+        finally:
+            auto_mod.FRESH_CROSS_ONLY = old_cross
         self.assertIsNotNone(result["opened"])
         state = self.engine.state()
         position = state["positions"][0]
@@ -350,10 +360,16 @@ class PaperEngineTests(unittest.TestCase):
             market = FakeMarket()
             market.candle_data = [{"close": 90.0 + i * 0.1} for i in range(60)]
             market.set_price(market.candle_data[-1]["close"])
-            engine = PaperEngine(Path(temp) / "paper-state.json", market)
+            engine = PaperEngine(Path(temp) / "paper-state.json", market, starting_equity=100.0)
             self.assertEqual(engine.state()["account"]["equity"], 100.0)
             engine.set_auto(True, coin="BTC", interval="1m", sizing="normal")
-            result = AutoTrader(engine, market).step()
+            import paper_desk.auto as auto_mod
+            old_cross = auto_mod.FRESH_CROSS_ONLY
+            auto_mod.FRESH_CROSS_ONLY = False
+            try:
+                result = AutoTrader(engine, market).step()
+            finally:
+                auto_mod.FRESH_CROSS_ONLY = old_cross
             self.assertIsNotNone(result["opened"])
             position = engine.state()["positions"][0]
             self.assertAlmostEqual(position["notional"], 133.33, delta=1.0)
@@ -408,7 +424,8 @@ class PaperEngineTests(unittest.TestCase):
             self.engine, self.market
         )._universe("EVERY")
 
-        self.assertEqual(coins[:4], list(MAJORS))
+        self.assertEqual(coins[:2], ["WIF", "FRESH"])
+        self.assertIn("BTC", coins)
         self.assertIn("WIF", coins)
         self.assertEqual(modes["WIF"], "DEX")
         self.assertIn("FRESH", coins)
@@ -535,8 +552,15 @@ class PaperEngineTests(unittest.TestCase):
         self.engine.set_auto(True, coin="NEW")
         # Simulates a stale pointer left behind by a manual close.
         self.engine.update_auto(active_coin="BTC")
-
-        result = AutoTrader(self.engine, self.market).step()
+        import paper_desk.auto as auto_mod
+        old_cross, old_htf = auto_mod.FRESH_CROSS_ONLY, auto_mod.HTF_TREND_FILTER
+        auto_mod.FRESH_CROSS_ONLY = False
+        auto_mod.HTF_TREND_FILTER = False
+        try:
+            result = AutoTrader(self.engine, self.market).step()
+        finally:
+            auto_mod.FRESH_CROSS_ONLY = old_cross
+            auto_mod.HTF_TREND_FILTER = old_htf
 
         self.assertIsNotNone(result["opened"])
         state = self.engine.state()

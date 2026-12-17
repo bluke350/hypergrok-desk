@@ -33,6 +33,18 @@ SCOUT_FRESH_CROSS_BONUS = 25.0
 SCOUT_NEW_LISTING_BONUS = 10.0
 SCOUT_TOP_MOVER_BONUS = 5.0
 SCOUT_MAX_AGE_SECONDS = 600.0
+# New idea filters (test one at a time; all on for now).
+# Only enter on a fresh EMA/breakout cross, not on an old trend.
+FRESH_CROSS_ONLY = True
+# Require the 1h trend to agree with the trade direction.
+HTF_TREND_FILTER = True
+# Skip coins with wide spread or thin visible book.
+MAX_SPREAD_BPS = 25.0
+MIN_VISIBLE_NOTIONAL = 1000.0
+# Stop new entries after this realized loss in one UTC day.
+DAILY_LOSS_LIMIT_PCT = 2.0
+# Favour DEX and new listings over majors in candidate ranking.
+DEX_PRIORITY_BONUS = 5.0
 MAJORS = ("BTC", "ETH", "SOL", "HYPE")
 STABLES = {"USDC", "USDT", "DAI", "USDE", "FDUSD", "PYUSD"}
 DEX_MIN_VOLUME = 500_000.0
@@ -314,26 +326,31 @@ class AutoTrader:
         warnings: list[str] = []
         pending = 0
         if mode == "EVERY":
-            coins = list(MAJORS)
-            modes = {coin: "MAJOR" for coin in MAJORS}
+            coins = []
+            modes = {}
             try:
                 dex_coins = self._dex_universe()
             except Exception as exc:
                 warnings.append(f"DEX scan failed: {exc}")
-            else:
-                for coin in dex_coins:
-                    modes.setdefault(coin, "DEX")
-                    if coin not in coins:
-                        coins.append(coin)
+                dex_coins = []
+            for coin in dex_coins:
+                modes.setdefault(coin, "DEX")
+                if coin not in coins:
+                    coins.append(coin)
             try:
                 new_coins, pending = self._new_listing_universe()
             except Exception as exc:
                 warnings.append(f"new-listing scan failed: {exc}")
-            else:
-                for coin in new_coins:
-                    modes[coin] = "NEW"
-                    if coin not in coins:
-                        coins.append(coin)
+                new_coins = []
+            for coin in new_coins:
+                modes[coin] = "NEW"
+                if coin not in coins:
+                    coins.append(coin)
+            # Majors last so DEX/new listings are favoured.
+            for coin in MAJORS:
+                modes.setdefault(coin, "MAJOR")
+                if coin not in coins:
+                    coins.append(coin)
             return coins, modes, pending, warnings
         if mode == "NEW":
             coins, pending = self._new_listing_universe()
@@ -937,11 +954,10 @@ class AutoTrader:
                 active, positions[active], coin_modes
             )
 
-        # Standing aside suppresses new entries only. An open position is
-        # still managed by the rule that opened it (EMA if it cannot be found).
-        manage_strategy = (
-            self._entry_strategy(state, active) if strategy == "flat" else strategy
-        )
+        # Standing aside suppresses new entries only. Open positions are
+        # still managed by the rule that opened them (EMA if it cannot be
+        # found). With several holdings, manage every open position each tick.
+        manage_strategy = strategy if strategy != "flat" else "ema"
         analyses: dict[str, dict[str, Any]] = {}
         for coin in coins:
             try:
@@ -958,43 +974,64 @@ class AutoTrader:
             )
             return None
 
-        active_mode = coin_modes.get(active, "DEX") if active else "DEX"
-        current = positions.get(active) if active else None
-        if current is not None:
-            analysis = analyses.get(active)
-            exit_signal = False
-            if analysis:
-                if active_mode == "NEW":
-                    exit_signal = (
-                        analysis["trend"] != current["side"]
-                        and int(analysis.get("trend_age") or 0) >= NEW_EXIT_CONFIRM_BARS
-                        and held_bars(current, interval) >= NEW_MIN_HOLD_BARS
-                    )
-                elif active_mode == "COPY":
-                    # Only the copy sleeve (or stop/take) closes a copied
-                    # position; the source wallet owns the exit decision.
-                    exit_signal = False
-                else:
-                    flip = analysis.get("signal")
-                    exit_signal = bool(flip) and flip != current["side"]
-            if exit_signal:
-                closed = self.engine.close_position(active, reason="auto_flip")
-                # The cooldown map was built before this fill, so add the exit
-                # explicitly; otherwise the same step could immediately flip
-                # back into the trend it just exited.
-                cooldown_until[active] = time.time() + cooldown_for(active_mode)
-                positions.pop(active, None)
-                active = None
-                self.engine.update_auto(active_coin=None)
+        # Keep modes and entry strategy per held coin.
+        for held_coin in list(positions):
+            coin_modes.setdefault(held_coin, "DEX")
+            coin_modes[held_coin] = self._position_mode(
+                held_coin, positions[held_coin], coin_modes
+            )
+
+        closed = None
+        # Manage exits for all open positions, not just one active coin.
+        for held_coin in list(positions):
+            if held_coin not in analyses:
+                continue
+            pos = positions[held_coin]
+            mode = coin_modes.get(held_coin, "DEX")
+            if mode == "COPY":
+                # Only the copy sleeve (or stop/take) closes a copied
+                # position; the source wallet owns the exit decision.
+                continue
+            if strategy == "flat":
+                ms = self._entry_strategy(state, held_coin)
             else:
-                self.engine.update_auto(
-                    last_run=_now(),
-                    last_signal=f"{active} {current['side']}",
-                    last_error="; ".join(scan_warnings) or None,
+                ms = strategy
+            analysis = analyses.get(held_coin)
+            if ms != manage_strategy:
+                try:
+                    alt = self._analysis(held_coin, ms, interval, hours)
+                    if alt is not None:
+                        analysis = alt
+                except Exception:
+                    pass
+            if not analysis:
+                continue
+            exit_signal = False
+            if mode == "NEW":
+                exit_signal = (
+                    analysis["trend"] != pos["side"]
+                    and int(analysis.get("trend_age") or 0) >= NEW_EXIT_CONFIRM_BARS
+                    and held_bars(pos, interval) >= NEW_MIN_HOLD_BARS
                 )
-                return None
-        else:
-            closed = None
+            else:
+                flip = analysis.get("signal")
+                exit_signal = bool(flip) and flip != pos["side"]
+            if exit_signal:
+                try:
+                    result = self.engine.close_position(held_coin, reason="auto_flip")
+                    closed = result
+                except Exception:
+                    continue
+                cooldown_until[held_coin] = time.time() + cooldown_for(mode)
+                positions.pop(held_coin, None)
+                if active == held_coin:
+                    active = None
+                    self.engine.update_auto(active_coin=None)
+
+        if positions:
+            if active is None or active not in positions:
+                active = next(iter(positions))
+                self.engine.update_auto(active_coin=active)
 
         if strategy == "flat":
             # Neither rule has a positive recent score. Keep the book flat and
@@ -1003,6 +1040,33 @@ class AutoTrader:
                 last_run=_now(),
                 last_signal="stand aside · no edge",
                 last_error="; ".join(scan_warnings) or None,
+            )
+            return {"closed": closed, "opened": None}
+
+        if len(positions) >= MAX_POSITIONS:
+            self.engine.update_auto(
+                last_run=_now(),
+                last_signal=f"{len(positions)} positions",
+                last_error="; ".join(scan_warnings) or None,
+            )
+            return {"closed": closed, "opened": None}
+
+        # Daily loss limit: stop new entries after a bad UTC day.
+        day = _now()[:10]
+        day_net = 0.0
+        for fill in state.get("fills") or []:
+            ts = str(fill.get("ts") or "")
+            if not ts.startswith(day):
+                continue
+            day_net += float(fill.get("realized_pnl") or 0.0) - float(fill.get("fee") or 0.0)
+        account_now = self.engine.account(snapshot)
+        equity_now = float(account_now.get("equity") or 0.0)
+        day_limit = -abs(DAILY_LOSS_LIMIT_PCT) / 100.0 * equity_now if equity_now > 0 else 0.0
+        if equity_now > 0 and day_net <= day_limit:
+            self.engine.update_auto(
+                last_run=_now(),
+                last_signal="daily loss limit",
+                last_error=f"daily net {day_net:.2f} USD hit {DAILY_LOSS_LIMIT_PCT:.2f}% limit",
             )
             return {"closed": closed, "opened": None}
 
@@ -1016,10 +1080,13 @@ class AutoTrader:
             if coin not in positions
         ]
         scout_boosts = self._scout_boosts()
-        candidates.sort(
-            key=lambda item: item[1].get("score", item[1]["strength"]) + scout_boosts.get(item[0], 0.0),
-            reverse=True,
-        )
+        def _rank(item):
+            coin, an = item
+            bonus = scout_boosts.get(coin, 0.0)
+            if coin_modes.get(coin, "DEX") != "MAJOR":
+                bonus += DEX_PRIORITY_BONUS
+            return an.get("score", an["strength"]) + bonus
+        candidates.sort(key=_rank, reverse=True)
         # Multi-interval scan: pool fresh-cross candidates from the other two
         # intervals ahead of primary trend-following entries. Exits, brackets
         # and sizing still belong to the selected interval; a slower-interval
@@ -1085,12 +1152,26 @@ class AutoTrader:
                 elif coin_mode == "DEX":
                     if int(analysis.get("trend_age") or 0) < DEX_CONFIRM_BARS:
                         continue
-            signal = analysis["signal"] or analysis["trend"]
+            signal = analysis.get("signal")
+            if FRESH_CROSS_ONLY and not signal:
+                continue
+            if not signal:
+                signal = analysis.get("trend")
+            if not signal:
+                continue
             desired = "long" if signal == "long" else "short"
             # A slower-interval cross enters in the cross direction even if
             # the primary interval's trend currently leans the other way;
             # the primary rule manages the exit from here.
             entry_interval = str(analysis.get("interval") or interval)
+
+            if HTF_TREND_FILTER:
+                try:
+                    htf = self._analysis(coin, strategy, "1h", 72)
+                except Exception:
+                    htf = None
+                if htf is None or htf.get("trend") != desired:
+                    continue
             account = self.engine.account(snapshot)
             available = float(account["buying_power"])
             if available < 10:
@@ -1136,8 +1217,21 @@ class AutoTrader:
 
             try:
                 book = self.market.book(coin)
-                levels = book.get("asks") if side == "buy" else book.get("bids")
+                bids = book.get("bids") or []
+                asks = book.get("asks") or []
+                if bids and asks:
+                    best_bid = float(bids[0][0])
+                    best_ask = float(asks[0][0])
+                    mid = (best_bid + best_ask) / 2 if (best_bid + best_ask) > 0 else 0.0
+                    spread_bps = ((best_ask - best_bid) / mid * 10_000) if mid > 0 else 9999.0
+                else:
+                    spread_bps = 9999.0
+                if spread_bps > MAX_SPREAD_BPS:
+                    continue
+                levels = asks if side == "buy" else bids
                 visible = sum(float(level[0]) * float(level[1]) for level in (levels or []))
+                if visible < MIN_VISIBLE_NOTIONAL:
+                    continue
                 depth_fraction = 0.99 if is_major else profile["depth"]
                 risk_fraction = profile["risk"]
                 # Budget for the stop plus a gap-through slippage buffer on
