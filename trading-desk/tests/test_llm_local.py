@@ -94,17 +94,28 @@ class LlmLocalAgentTests(unittest.TestCase):
     def test_client_parses_chat_and_resolves_model(self):
         calls = []
 
+        bodies = []
+
         def fake_urlopen(request, timeout=None):
             url = request.full_url
             calls.append(url)
             if url.endswith("/api/tags"):
                 return _FakeResp({"models": [{"name": "other:1b"}, {"name": "qwen2.5:7b"}]})
+            bodies.append(json.loads(request.data.decode("utf-8")))
             return _FakeResp({"message": {"content": "  Short   summary  "}})
 
         client = llm_local.OllamaClient(base_url="http://127.0.0.1:11434", model="missing:7b", enabled=True)
         with mock.patch("paper_desk.llm_local.urllib.request.urlopen", side_effect=fake_urlopen):
             self.assertEqual(client.complete("sys", "user"), "Short summary")
+            self.assertEqual(client.complete("sys", "user", num_predict=900, json_mode=True), "Short summary")
+            schema = {"type": "object", "properties": {"summary": {"type": "string"}}}
+            self.assertEqual(client.complete("sys", "user", num_predict=900, response_schema=schema), "Short summary")
         self.assertEqual(client.model_name, "qwen2.5:7b")
+        self.assertEqual(bodies[0]["options"]["num_predict"], 220)
+        self.assertNotIn("format", bodies[0])
+        self.assertEqual(bodies[1]["options"]["num_predict"], 900)
+        self.assertEqual(bodies[1]["format"], "json")
+        self.assertEqual(bodies[2]["format"]["type"], "object")
 
     def test_client_disabled_via_env(self):
         with mock.patch.dict("os.environ", {"DESK_LLM_ENABLED": "0"}):

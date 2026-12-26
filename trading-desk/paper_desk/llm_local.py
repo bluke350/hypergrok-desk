@@ -124,19 +124,33 @@ class OllamaClient:
     def model_name(self) -> str:
         return self._resolved_model or self.model
 
-    def complete(self, system: str, user: str) -> str:
+    def complete(
+        self,
+        system: str,
+        user: str,
+        *,
+        num_predict: int = 220,
+        json_mode: bool = False,
+        response_schema: dict[str, Any] | None = None,
+        timeout_seconds: float | None = None,
+    ) -> str:
         """One bounded chat completion. Raises RuntimeError on any failure."""
         body = {
             "model": self.resolve_model(),
             "stream": False,
             "temperature": 0.2,
-            "options": {"num_predict": 220},
+            "options": {"num_predict": max(1, int(num_predict))},
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
             ],
         }
-        payload = self._request_json("/api/chat", body, timeout=self.timeout_seconds)
+        if response_schema is not None:
+            body["format"] = response_schema
+        elif json_mode:
+            body["format"] = "json"
+        timeout = self.timeout_seconds if timeout_seconds is None else float(timeout_seconds)
+        payload = self._request_json("/api/chat", body, timeout=timeout)
         message = payload.get("message") or {}
         content = message.get("content") or ""
         if isinstance(content, list):

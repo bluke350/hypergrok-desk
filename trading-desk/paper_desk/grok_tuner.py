@@ -32,6 +32,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -43,10 +44,14 @@ from typing import Any
 if __package__ in {None, ""}:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from paper_desk import desk_agent, review
+from paper_desk import desk_agent, llm_local, review
 
-XAI_BASE_URL = os.environ.get("XAI_BASE_URL", "https://api.x.ai/v1").rstrip("/")
-XAI_MODEL = os.environ.get("XAI_MODEL", "grok-4.7")
+# Grok/xAI has been replaced by the local Ollama model (no API charges).
+OLLAMA_BASE_URL = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
+# Backward-compatible aliases for older callers/tests.
+XAI_BASE_URL = OLLAMA_BASE_URL
+XAI_MODEL = OLLAMA_MODEL
 XAI_KEY_ENV = "XAI_API_KEY"
 # Secrets file fallback (env wins). Default looks for the muskbot secrets
 # file: <storage root>/muskbot/.secrets.local next to the desk checkout.
@@ -88,18 +93,56 @@ Return ONLY a JSON object (no markdown) with this shape:
 
 Rules:
 - Advisory only. Never suggest enabling real/live trading or providing secrets.
-- Prefer "no change" when evidence is weak, sample is small, or results are net-negative/overfit-prone.
+- Be CAUTIOUS. You may not suggest any risk increase (higher deploy_frac, risk_frac, stop_mult, take_mult, max_drawdown_pct or copy_scale; lower cooldown_bars or confirm_bars; faster interval; aggressive sizing; enabling copy) unless the snapshot shows at least 20 closed trades AND net_after_fees > 0 AND profit_factor > 1.2. In all other cases suggest only de-risking or setting "none" with suggested null.
+- Prefer "no change" when evidence is weak, sample is small, or results are net-negative/overfit-prone. Returning an empty recommendations list is allowed and preferred when unsure.
 - Focus on: fee drag, expectancy per trade, win rate vs payoff, drawdown, worst coins/profiles, and churn.
 - Favor de-risking when net-after-fees is negative (smaller sizing, slower interval, tighter max drawdown). Do not chase noise.
+- Use only numbers present in the snapshot, quoted exactly. `auto.max_drawdown_pct` is the auto-pause limit, not realized drawdown; realized drawdown is `profit_digest.max_drawdown_pct_curve`. Do not invent or round figures (for example, never claim 100% drawdown unless the snapshot shows it).
 - Treat claims as unverified unless the snapshot supports them; call out missing sample/evidence explicitly.
-- Include one falsifiable next_check (a small paper test with a measurable pass/fail condition) instead of vague advice.
 - Respect existing guardrails (paper only, max leverage 3x, risk caps, cooldowns). Do not suggest raising leverage above 3x.
-- Keep recommendations few (max 5) and concrete.
+- Keep recommendations few (max 3) and concrete. Never repeat the same setting twice.
+- Copy "current" exactly from snapshot.auto (or the snapshot defaults) if the setting appears there; otherwise use null.
+- "next_check" MUST be one falsifiable sentence that names a number of new closed trades or a time window, names one measured metric, and gives an explicit pass/fail rule. NEVER use a date or timestamp alone. Good example: "After 10 new closed trades, pass if net_after_fees > 0 and expectancy_per_trade > 0 with max_drawdown_pct_curve <= 10%; otherwise fail." Bad example: "2026-12-22T00:00:00Z".
+- Give at least one watchout about risk, small sample, or overfitting.
 - IMPORTANT: only suggest machine-valid values that the desk can apply directly.
   "sizing" must be "normal" or "aggressive". "interval" must be "1m", "5m" or "15m".
-  "strategy" must be "ema", "breakout" or "auto". "universe" must be "EVERY", "NEW", "DEX", "ALL" or a listed coin.
+  "strategy" must be "ema", "breakout" or "auto". "universe" must be "EVERY", "NEW", "DEX", "ALL" or an uppercase coin symbol.
+  Numeric settings must use these values only: deploy_frac 0.50 or 0.90; risk_frac 0.005, 0.02 or 0.03; stop_mult 0.75, 1.0 or 1.5; take_mult 0.75, 1.0 or 1.5; cooldown_bars 5, 10 or 20; confirm_bars 1 or 3; max_drawdown_pct a number from 2 to 90 (never below 2, to avoid constant pauses); copy_scale a number 0.1..2.0; copy_enabled true or false.
   Never return free-text suggestions like "exclude XTEN"; if you mean no-op use setting "none" with suggested null.
 """
+
+TUNER_RESPONSE_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "summary": {"type": "string"},
+        "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+        "recommendations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "setting": {
+                        "type": "string",
+                        "enum": [
+                            "deploy_frac", "risk_frac", "stop_mult", "take_mult",
+                            "cooldown_bars", "confirm_bars", "interval", "strategy",
+                            "sizing", "max_drawdown_pct", "copy_scale", "copy_enabled",
+                            "universe", "none",
+                        ],
+                    },
+                    "current": {"type": ["string", "number", "null"]},
+                    "suggested": {"type": ["string", "number", "null"]},
+                    "reason": {"type": "string"},
+                    "priority": {"type": "string", "enum": ["low", "medium", "high"]},
+                },
+                "required": ["setting", "current", "suggested", "reason", "priority"],
+            },
+        },
+        "watchouts": {"type": "array", "items": {"type": "string"}},
+        "next_check": {"type": ["string", "null"]},
+    },
+    "required": ["summary", "confidence", "recommendations", "watchouts", "next_check"],
+}
 
 # Settings the user-confirmed apply path may touch. Deliberately excludes
 # anything that enables live trading, copy wallets, or leverage.
@@ -109,8 +152,40 @@ APPLYABLE_FIELDS = {
     "strategy": ("ema", "breakout", "auto"),
 }
 APPLY_MAX_DRAWDOWN_LIMIT = 90.0
+APPLY_MAX_DRAWDOWN_MIN = 2.0
 APPLY_COPY_SCALE_MIN = 0.1
 APPLY_COPY_SCALE_MAX = 2.0
+
+# Machine-valid numeric values the local model may suggest (mirrors tools/autotune.py).
+VALID_NUMBER_GRID = {
+    "deploy_frac": (0.50, 0.90),
+    "risk_frac": (0.005, 0.02, 0.03),
+    "stop_mult": (0.75, 1.0, 1.5),
+    "take_mult": (0.75, 1.0, 1.5),
+    "cooldown_bars": (5, 10, 20),
+    "confirm_bars": (1, 3),
+}
+UNIVERSE_VALUES = ("EVERY", "NEW", "DEX", "ALL")
+TUNING_DEFAULTS = {
+    "deploy_frac": 0.90,
+    "risk_frac": 0.02,
+    "stop_mult": 1.0,
+    "take_mult": 1.0,
+    "cooldown_bars": 10,
+    "confirm_bars": 3,
+}
+INTERVAL_ORDER = {"1m": 1, "5m": 5, "15m": 15}
+SIZING_ORDER = {"normal": 0, "aggressive": 1}
+RISK_UP_WHEN_HIGHER = {
+    "deploy_frac", "risk_frac", "stop_mult", "take_mult",
+    "max_drawdown_pct", "copy_scale",
+}
+RISK_UP_WHEN_LOWER = {"cooldown_bars", "confirm_bars"}
+KNOWN_SETTINGS = (
+    set(APPLYABLE_FIELDS) | set(VALID_NUMBER_GRID)
+    | RISK_UP_WHEN_HIGHER | RISK_UP_WHEN_LOWER
+    | {"universe", "copy_enabled", "none"}
+)
 
 
 class GrokApplyError(ValueError):
@@ -154,8 +229,10 @@ def validate_apply_payload(payload: dict[str, Any]) -> dict[str, Any]:
             dd = float(settings["max_drawdown_pct"])
         except (TypeError, ValueError):
             raise GrokApplyError("max_drawdown_pct must be a number") from None
-        if not (0 < dd <= APPLY_MAX_DRAWDOWN_LIMIT):
-            raise GrokApplyError(f"max_drawdown_pct must be > 0 and <= {APPLY_MAX_DRAWDOWN_LIMIT}")
+        if not (APPLY_MAX_DRAWDOWN_MIN <= dd <= APPLY_MAX_DRAWDOWN_LIMIT):
+            raise GrokApplyError(
+                f"max_drawdown_pct must be between {APPLY_MAX_DRAWDOWN_MIN:g} and {APPLY_MAX_DRAWDOWN_LIMIT:g}"
+            )
         clean["max_drawdown_pct"] = dd
     if "copy_scale" in settings:
         try:
@@ -231,8 +308,25 @@ def _read_secret(key: str, secrets_file: Path | None = None) -> str | None:
     return None
 
 
+def _ollama_configured() -> bool:
+    """True when the local Ollama service answers and the model is installed."""
+    try:
+        client = llm_local.OllamaClient()
+        if not getattr(client, "enabled", True):
+            return False
+        client._request_json("/api/tags", None, timeout=min(3.0, float(getattr(client, "timeout_seconds", 3.0) or 3.0)))
+        return True
+    except Exception:
+        return False
+
+
 def _xai_configured() -> bool:
-    return bool(_read_secret(XAI_KEY_ENV))
+    # Backward-compatible alias: Grok/xAI has been replaced by local Ollama.
+    return _ollama_configured()
+
+
+def _configured() -> bool:
+    return bool(_ollama_configured() and _xai_configured())
 
 
 def load_status(path: Path) -> dict[str, Any]:
@@ -240,9 +334,9 @@ def load_status(path: Path) -> dict[str, Any]:
         "version": 1,
         "checked_at": None,
         "ok": None,
-        "configured": _xai_configured(),
-        "model": XAI_MODEL,
-        "base_url": XAI_BASE_URL,
+        "configured": _configured(),
+        "model": OLLAMA_MODEL,
+        "base_url": OLLAMA_BASE_URL,
         "summary": None,
         "confidence": None,
         "recommendations": [],
@@ -262,9 +356,9 @@ def load_status(path: Path) -> dict[str, Any]:
     merged = dict(default)
     merged.update({k: v for k, v in payload.items() if k in default})
     # Never expose a key; only report configured/not configured.
-    merged["configured"] = _xai_configured()
-    merged["model"] = XAI_MODEL
-    merged["base_url"] = XAI_BASE_URL
+    merged["configured"] = _configured()
+    merged["model"] = OLLAMA_MODEL
+    merged["base_url"] = OLLAMA_BASE_URL
     return merged
 
 
@@ -325,10 +419,14 @@ def _profit_digest(engine, metrics: dict[str, Any], state: dict[str, Any]) -> di
     start = float((state.get("account") or {}).get("starting_equity") or 0)
     dd = None
     peak = start
-    # approximate drawdown from curve
+    # approximate drawdown from curve (points use "v"; older shapes use "equity")
     curve = (state.get("equity_curve") or [])
     for pt in curve:
-        e = float((pt or {}).get("equity") or 0)
+        if not isinstance(pt, dict):
+            continue
+        e = _as_float(pt.get("v", pt.get("equity")))
+        if e is None or e <= 0:
+            continue
         if e > peak: peak = e
         if peak > 0:
             d = (peak - e) / peak * 100
@@ -433,7 +531,14 @@ def build_snapshot(engine, *, status_path: Path) -> dict[str, Any]:
         ],
         "metrics": metrics,
         "profit_digest": _profit_digest(engine, metrics, state),
-        "forward_review": forward,
+        "forward_review": (
+            {
+                key: forward.get(key)
+                for key in ("verdict", "summary", "baseline", "expected", "delta", "min_trades", "trades")
+            }
+            if isinstance(forward, dict)
+            else forward
+        ),
         "journal_tail": journal,
         "recent_closes": _recent_closes(engine),
         "autotune": autotune,
@@ -468,89 +573,177 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     return payload
 
 
-def call_grok(snapshot: dict[str, Any]) -> dict[str, Any]:
-    api_key = _read_secret(XAI_KEY_ENV)
-    if not api_key:
+def call_ollama(snapshot: dict[str, Any], client=None) -> dict[str, Any]:
+    """Ask the local Ollama model for bounded tuning advice (no API charges)."""
+    if not _configured():
         raise RuntimeError(
-            f"{XAI_KEY_ENV} is not set. Export it in the environment running the desk (or set XAI_SECRETS_FILE to a local secrets file) to enable Grok tuning."
+            f"Ollama is not available at {OLLAMA_BASE_URL}. XAI_API_KEY is no longer used; "
+            "start Ollama and install qwen2.5:7b to enable tuning."
         )
-    body = {
-        "model": XAI_MODEL,
-        "temperature": 0.2,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": "Tune this paper desk. Return JSON only.\n\nSNAPSHOT:\n"
-                + json.dumps(snapshot, sort_keys=True),
-            },
-        ],
-    }
-    request = urllib.request.Request(
-        XAI_BASE_URL + "/chat/completions",
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + api_key,
-            "User-Agent": "hypergrok-paper-desk/1",
-        },
-        method="POST",
+    if client is None:
+        client = llm_local.OllamaClient()
+    if not getattr(client, "enabled", True):
+        raise RuntimeError("Ollama is disabled (DESK_LLM_ENABLED=0); XAI_API_KEY is no longer used.")
+    text = client.complete(
+        SYSTEM_PROMPT,
+        "Tune this paper desk. Return JSON only.\n\nSNAPSHOT:\n" + json.dumps(snapshot, sort_keys=True),
+        num_predict=1400,
+        response_schema=TUNER_RESPONSE_SCHEMA,
+        timeout_seconds=300,
     )
+    return _extract_json_object(str(text))
+
+
+call_grok = call_ollama
+
+
+def _as_float(value: Any) -> float | None:
     try:
-        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as resp:
-            raw = resp.read()
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")[:500]
-        raise RuntimeError(f"xAI API HTTP {exc.code}: {detail}") from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"xAI API request failed: {exc.reason}") from exc
-    except TimeoutError as exc:
-        raise RuntimeError("xAI API request timed out") from exc
-    except OSError as exc:
-        # socket timeouts surface as TimeoutError/OSError on some stacks
-        raise RuntimeError(f"xAI API request failed: {exc}") from exc
-
-    payload = json.loads(raw.decode("utf-8", errors="replace"))
-    choices = payload.get("choices") or []
-    if not choices:
-        raise RuntimeError("xAI API returned no choices")
-    message = (choices[0] or {}).get("message") or {}
-    content = message.get("content") or ""
-    if isinstance(content, list):
-        # content parts form
-        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-    return _extract_json_object(str(content))
+        return float(value)
+    except (TypeError, ValueError):
+        return None
 
 
-def normalize_advice(advice: dict[str, Any]) -> dict[str, Any]:
+def _current_settings(snapshot: dict[str, Any] | None) -> dict[str, Any]:
+    current: dict[str, Any] = dict(TUNING_DEFAULTS)
+    auto = snapshot.get("auto") if isinstance(snapshot, dict) else None
+    if isinstance(auto, dict):
+        current.update({k: v for k, v in auto.items() if v is not None})
+    return current
+
+
+def _valid_suggested(setting: str, suggested: Any) -> bool:
+    """True only for values the desk or autotune grid understands."""
+    if setting in APPLYABLE_FIELDS:
+        return isinstance(suggested, str) and suggested.strip().lower() in APPLYABLE_FIELDS[setting]
+    if setting in VALID_NUMBER_GRID:
+        value = _as_float(suggested)
+        return value is not None and any(abs(value - float(g)) < 1e-9 for g in VALID_NUMBER_GRID[setting])
+    if setting == "max_drawdown_pct":
+        value = _as_float(suggested)
+        return value is not None and APPLY_MAX_DRAWDOWN_MIN <= value <= APPLY_MAX_DRAWDOWN_LIMIT
+    if setting == "copy_scale":
+        value = _as_float(suggested)
+        return value is not None and APPLY_COPY_SCALE_MIN <= value <= APPLY_COPY_SCALE_MAX
+    if setting == "copy_enabled":
+        return isinstance(suggested, bool)
+    if setting == "universe":
+        return isinstance(suggested, str) and (
+            suggested.strip() in UNIVERSE_VALUES or bool(re.fullmatch(r"[A-Z0-9]{1,15}", suggested.strip()))
+        )
+    return False
+
+
+def _is_risk_increase(current: dict[str, Any], setting: str, suggested: Any) -> bool:
+    """True when suggested raises risk, exposure or churn versus the current value."""
+    cur = current.get(setting)
+    if setting == "copy_enabled":
+        return bool(suggested) and not bool(cur)
+    if setting == "sizing":
+        return SIZING_ORDER.get(str(suggested), 0) > SIZING_ORDER.get(str(cur), 0)
+    if setting == "interval":
+        return INTERVAL_ORDER.get(str(suggested), 0) < INTERVAL_ORDER.get(str(cur), 0)
+    old, new = _as_float(cur), _as_float(suggested)
+    if old is None or new is None:
+        return False
+    if setting in RISK_UP_WHEN_HIGHER:
+        return new > old
+    if setting in RISK_UP_WHEN_LOWER:
+        return new < old
+    return False
+
+
+def _valid_next_check(text: Any) -> bool:
+    """Require a falsifiable check: a number, a metric, and a pass/fail rule. Reject dates."""
+    if not isinstance(text, str):
+        return False
+    value = text.strip()
+    if not (15 <= len(value) <= 500):
+        return False
+    low = value.lower()
+    if re.fullmatch(r"[\d\-:tz .]+", low):  # bare date or timestamp
+        return False
+    if not re.search(r"\d", value) or not re.search(r"\b(pass|fail)", low):
+        return False
+    return any(word in low for word in (
+        "expectancy", "net_after_fees", "net after fees", "pnl", "drawdown",
+        "win_rate", "win rate", "profit_factor", "profit factor", "trade",
+    ))
+
+
+def _fallback_next_check(snapshot: dict[str, Any] | None = None) -> str:
+    auto = (snapshot or {}).get("auto") if isinstance(snapshot, dict) else None
+    digest = (snapshot or {}).get("profit_digest") if isinstance(snapshot, dict) else None
+    auto = auto if isinstance(auto, dict) else {}
+    digest = digest if isinstance(digest, dict) else {}
+    dd = auto.get("max_drawdown_pct")
+    limit = dd if isinstance(dd, (int, float)) else 10.0
+    closed = digest.get("closed_trades")
+    seen = f" (closed trades so far: {closed})" if isinstance(closed, int) else ""
+    return (
+        f"After 10 new closed trades{seen}, pass if net_after_fees > 0 and expectancy_per_trade > 0 "
+        f"while max_drawdown_pct_curve <= {limit}%; otherwise fail."
+    )
+
+
+def normalize_advice(advice: dict[str, Any], *, snapshot: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Bound model advice: machine-valid only, no risk increases, falsifiable next_check."""
     recs = advice.get("recommendations")
-    if not isinstance(recs, list):
-        recs = []
-    clean_recs = []
+    recs = recs if isinstance(recs, list) else []
+    current = _current_settings(snapshot)
+    clean_recs: list[dict[str, Any]] = []
+    seen_settings: set[str] = set()
+    rejected: list[str] = []
     for rec in recs:
         if not isinstance(rec, dict):
             continue
+        setting = str(rec.get("setting") or "none").strip()
+        suggested = rec.get("suggested")
+        if setting == "none":
+            if suggested is not None:
+                rejected.append(f"invalid value for none: {suggested!r}")
+            continue
+        if setting not in KNOWN_SETTINGS:
+            rejected.append(f"unknown setting {setting!r}")
+            continue
+        if isinstance(suggested, str) and setting in APPLYABLE_FIELDS:
+            suggested = suggested.strip().lower()
+        if not _valid_suggested(setting, suggested):
+            rejected.append(f"invalid value for {setting}: {suggested!r}")
+            continue
+        if _is_risk_increase(current, setting, suggested):
+            rejected.append(f"risk increase for {setting}: {current.get(setting)!r} -> {suggested!r}")
+            continue
+        if setting in seen_settings:
+            continue
+        seen_settings.add(setting)
         clean_recs.append({
-            "setting": str(rec.get("setting") or "none")[:64],
-            "current": rec.get("current"),
-            "suggested": rec.get("suggested"),
+            "setting": setting,
+            "current": current.get(setting, rec.get("current")),
+            "suggested": suggested,
             "reason": str(rec.get("reason") or "")[:500],
             "priority": str(rec.get("priority") or "low").lower(),
         })
         if len(clean_recs) >= 5:
             break
     watchouts = advice.get("watchouts")
-    if not isinstance(watchouts, list):
-        watchouts = []
+    watchouts = watchouts if isinstance(watchouts, list) else []
+    clean_watchouts = [str(w)[:300] for w in watchouts[:8] if str(w).strip()]
+    clean_watchouts.extend(f"Tuner advice dropped by checks: {item}."[:300] for item in rejected)
+    if not clean_watchouts:
+        clean_watchouts.append("Small sample; treat any change as unproven until more paper trades close.")
     confidence = str(advice.get("confidence") or "low").lower()
     if confidence not in {"low", "medium", "high"}:
         confidence = "low"
+    next_check = advice.get("next_check")
+    if not _valid_next_check(next_check):
+        next_check = _fallback_next_check(snapshot)
     return {
         "summary": str(advice.get("summary") or "")[:1200],
         "confidence": confidence,
         "recommendations": clean_recs,
-        "watchouts": [str(w)[:300] for w in watchouts[:8]],
-        "next_check": (str(advice.get("next_check") or "")[:500] or None),
+        "watchouts": clean_watchouts[:8],
+        "next_check": str(next_check)[:500],
     }
 
 
@@ -611,7 +804,7 @@ def safe_auto_apply(engine, advice: dict[str, Any]) -> dict[str, Any]:
     return result
 
 
-def run_once(engine, *, status_path: Path) -> dict[str, Any]:
+def run_once(engine, *, status_path: Path, client=None) -> dict[str, Any]:
     snapshot = build_snapshot(engine, status_path=status_path)
     digest = {
         "equity": (snapshot.get("account") or {}).get("equity"),
@@ -622,13 +815,18 @@ def run_once(engine, *, status_path: Path) -> dict[str, Any]:
     status = load_status(status_path)
     status.update({
         "checked_at": _now(),
-        "configured": _xai_configured(),
-        "model": XAI_MODEL,
-        "base_url": XAI_BASE_URL,
+        "configured": _configured(),
+        "model": OLLAMA_MODEL,
+        "base_url": OLLAMA_BASE_URL,
         "snapshot_digest": digest,
     })
     try:
-        advice = normalize_advice(call_grok(snapshot))
+        if not _configured():
+            raise RuntimeError(
+                f"Ollama is not available at {OLLAMA_BASE_URL}. XAI_API_KEY is no longer used; "
+                "start Ollama and install qwen2.5:7b to enable tuning."
+            )
+        advice = normalize_advice(call_ollama(snapshot, client=client), snapshot=snapshot)
         status.update({
             "ok": True,
             "last_error": None,
@@ -712,7 +910,7 @@ class GrokOverseer:
         return st
 
     def _should_run(self) -> bool:
-        if not _xai_configured():
+        if not _configured():
             return False
         fills = len(self.engine.all_fills())
         last = _parse_iso(self.last_run_at)
