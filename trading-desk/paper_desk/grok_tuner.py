@@ -768,6 +768,13 @@ def _is_de_risk(current: dict[str, Any], setting: str, suggested: Any) -> bool:
     return False
 
 
+# The drawdown pause limit is an operator safety guard, not a tuning knob.
+# Letting auto-apply lower it (as "de-risking") drives it to the floor and
+# pauses the desk on normal equity noise. Only an explicit user apply may
+# change it (POST /api/grok-apply or POST /api/auto).
+AUTO_APPLY_EXCLUDED = {"max_drawdown_pct"}
+
+
 def safe_auto_apply(engine, advice: dict[str, Any]) -> dict[str, Any]:
     """Apply only de-risking Grok suggestions. Returns applied/blocked info."""
     current = engine.auto_config()
@@ -778,6 +785,9 @@ def safe_auto_apply(engine, advice: dict[str, Any]) -> dict[str, Any]:
             continue
         setting = str(rec.get("setting") or "")
         suggested = rec.get("suggested")
+        if setting in AUTO_APPLY_EXCLUDED:
+            blocked.append({"setting": setting, "suggested": suggested, "reason": "operator-controlled setting"})
+            continue
         if setting not in APPLYABLE_FIELDS and setting not in {"max_drawdown_pct", "copy_scale"}:
             if setting and setting != "none":
                 blocked.append({"setting": setting, "suggested": suggested, "reason": "not auto-applicable"})

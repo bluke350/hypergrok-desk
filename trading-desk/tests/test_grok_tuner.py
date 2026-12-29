@@ -155,6 +155,19 @@ class GrokTunerTests(unittest.TestCase):
         self.assertEqual(len(result["blocked"]), 1)
         self.assertEqual(result["blocked"][0]["setting"], "strategy")
 
+    def test_auto_apply_never_lowers_drawdown_guard(self):
+        class E:
+            def auto_config(self):
+                return {"enabled": True, "coin": "EVERY", "strategy": "auto", "interval": "5m", "sizing": "normal", "max_drawdown_pct": 10, "copy_enabled": False, "copy_scale": 1.0, "revision": 1}
+            def set_auto(self, enabled, **kw):
+                out = dict(self.auto_config()); out.update({k: v for k, v in kw.items() if v is not None}); out["enabled"] = enabled; out["revision"] = 2
+                return out
+        advice = {"recommendations": [{"setting": "max_drawdown_pct", "suggested": 2}]}
+        result = grok_tuner.safe_auto_apply(E(), advice)
+        self.assertEqual(result["applied"], {})
+        self.assertEqual(result["blocked"][0]["setting"], "max_drawdown_pct")
+        self.assertEqual(result["blocked"][0]["reason"], "operator-controlled setting")
+
     def test_call_ollama_uses_json_mode_and_larger_token_budget(self):
         class FakeClient:
             enabled = True
