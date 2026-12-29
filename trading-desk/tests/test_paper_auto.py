@@ -28,6 +28,9 @@ class AutoSignalTests(unittest.TestCase):
         result = analyze(candles)
         self.assertEqual(result["trend"], "long")
         self.assertGreater(result["strength"], 0)
+        # A steady trend has persisted for many consecutive EMA-side bars.
+        self.assertGreaterEqual(result["trend_age"], 20)
+        self.assertGreaterEqual(analyze_breakout(candles)["trend_age"], 1)
 
 
 if __name__ == "__main__":

@@ -30,11 +30,11 @@ python3 paper_desk/server.py --port 8787
 ```
 
 Open `http://127.0.0.1:8787`. The terminal covers BTC, ETH, SOL and HYPE, caps paper
-leverage at 3x and positions at 3, and starts with $10,000. Market orders fill against the
+leverage at 3x and positions at 5, and starts with $100. Market orders fill against the
 visible book. **Limit orders** reserve their notional and rest in the Pending orders table
 until the public book crosses; fills are all-or-nothing at the visible book. Stops and
 targets are checked on each five-second refresh, not by an exchange. **Reset** returns the
-paper account to $10,000.
+paper account to $100.
 
 The Paper journal aggregates fills by UTC day and **Export CSV** downloads
 `/api/journal.csv` with volume, realized PnL, fees and net PnL. Keyboard shortcuts: `B`/`S`
@@ -42,7 +42,7 @@ side, `M`/`L` order type, `1`/`2`/`3` leverage, `F` order size, `Ctrl`/`Cmd`+`En
 `?` for the full list. On narrow screens a bottom bar opens the order ticket as a sheet.
 
 ```bash
-python3 -m unittest discover -s tests -p 'test_*.py'   # 29 offline engine tests
+python3 -m unittest discover -s tests -p 'test_*.py'   # 60 offline tests
 ```
 
 The state and server log are ignored by git. Paper fills are research tooling: they do not
@@ -51,13 +51,100 @@ change the exchange approval gate, provision a key or authorize an order.
 ## Auto desk
 
 The **Auto desk** toggle runs a paper-only bot in the server process, so it keeps working
-while the page is closed. It reads 1m public candles and supports two strategies:
-**EMA 9/21** and a **20-bar breakout**. The universe can be the four majors, a single
-coin, or **DEX movers** — up to 16 liquid Hyperliquid perps selected by volume and 24h
-move. Majors use all available paper buying power at the 3x cap. DEX alts use a 50 bps
-stop and are capped by 25% of visible depth and a 0.5% equity risk budget, because thin
-books can gap through a tight stop. After a protective exit the bot waits 60 seconds.
-There is no key, signer or `/exchange` route, and the bot never touches a real account.
+while the page is closed. It reads 1m, 5m or 15m public candles and supports two
+strategies: **EMA 9/21** and a **20-bar breakout**, plus an **Agent** mode. The
+agent scores both strategies' recent direction calls on the active universe,
+net of a round-trip fee per direction change, and re-checks every 30 minutes on 1m (four hours on 5m/15m).
+It switches only when the other strategy wins by at least 20 bps, so noise does
+not flip the desk between two positive rules. If both scores are negative it
+stands aside — no new entries, while an open position is still managed by the
+rule that opened it — and it needs a positive score of at least 20 bps before
+leaving stand-aside. The panel shows the active pick and the recent score for
+each strategy. Auto settings carry a revision: the page saves with the revision
+it rendered, and the server rejects a stale save with HTTP 409 and the current
+config, so a tab left open across a mode switch cannot silently revert it. Every
+rejected save is written to the server journal as an `auto_save_rejected` JSON line
+with its timestamp, client, submitted and current revision, and requested settings.
+The universe can be **All universes** — the four majors, DEX movers and new listings
+scanned together, with each coin keeping its own stop, target and confirmation rules —
+the four majors, a single coin, **DEX movers** — up to 16 liquid Hyperliquid perps
+selected by volume and 24h move — or **New listings only**, perps whose first public
+daily candle is at most 60 days old. Entries target ~90% of available paper buying power at the 3x cap.
+DEX alts use a 150 bps stop / 300 bps take (2R); majors use 75/150 bps (2R, widened 2026-12-13: 15/45 sat inside one median 15m bar and lost ~23% win rate live) and NEW listings 100/200 bps. Non-major entries are also capped by visible depth and a
+risk backstop (2% of equity normal / 3% aggressive at stop + 50 bps gap buffer), because thin books can gap through a tight stop. New listings use the
+tuned profile: 100 bps stop, 200 bps target, 3-bar entry and exit confirmation,
+36-bar minimum hold and 36-bar cooldown, which cut backtest turnover by 97% (827 to
+26 trades over three listings) and turned both sizing profiles positive. The **DEX
+sizing** selector adds an aggressive profile (3% risk backstop, 40% of visible depth);
+the 3x paper leverage cap does not change. The **Max drawdown** field arms an
+auto-pause: equity is tracked from the run's peak, and at the set loss (default 10%,
+0 disables) the desk pauses, cancels working limits and flattens every paper
+position. Re-enabling starts a fresh peak. The **Kill switch** button does the same
+immediately via `POST /api/kill` with `{"confirm": "kill"}`. The panel lists the
+new-listing candidates and their ages from the persisted scan. Listing age comes
+from the first daily candle, so a cold scan warms up a few markets per tick and backs
+off on rate limits instead of firing one request per market at once. The age table
+persists to the gitignored `data/listing-ages.json`, so a restart does not re-warm
+the scan. There is no key, signer or `/exchange` route, and the bot never touches a
+real account.
+
+The desk tracks its own feed health. `/api/state` reports the last successful public
+read, how old it is, any current error and whether DNS needed the DoH fallback. When
+the feed stalls, the terminal shows a banner with that timestamp and keeps serving the
+last good snapshot with frozen paper marks instead of failing the whole page; stops are
+not evaluated against stale prices. On networks that answer plain DNS with NXDOMAIN for
+the exchange, the read client resolves over DNS-over-HTTPS and pins the returned
+address while still verifying TLS against `api.hyperliquid.xyz`. The top bar shows a
+desk heartbeat based on the last successful state read, the browser tab title carries
+the same live/stale/offline age, and the Auto panel shows the age of the last auto tick;
+all turn amber/red when the page or loop goes stale. A bell button opts in to desktop
+notifications on the live→stale and stale→offline transitions.
+
+`GET /api/health` is a small read-only endpoint for external monitors: it returns
+server uptime, the last auto tick and its age, and an `ok` flag. It answers HTTP 200
+with `ok: false` when Auto is enabled but has not ticked for 120 seconds.
+
+`tools/backtest_new_listings.py` replays the new-listing profile on public candles,
+with `--confirm`, `--exit-confirm`, `--min-hold`, `--cooldown`, stop/target knobs and
+`--sweep` for the rule grid. Use 15m or 1h: Hyperliquid keeps only a few days of 5m
+history. Age lookups are cache-only by default; pass `--lookup-ages` only when you
+accept slow, rate-limited calls. `--newer-than XTEN --min-age 15` restricts a run to
+perps listed after XTEN once they have two weeks of history. The 2026-12-10 tuning
+pass and its caveats are in `research/new-listings-backtest-2026-12-10.md`.
+
+`tools/forward_review.py` rebuilds closed round trips from the paper fill ledger and
+reports entries tagged `meta.profile = "new"` against the XTEN 15m days 15-45
+baseline (70 trades, 27% wins, -$934.79, -$13.35/trade, 13.56% max drawdown). The
+report refuses to judge a sample under 20 trades by default. `--baseline both` adds
+the first-14-day window, `--legacy-since` includes pre-tagging entries on
+NEW-universe coins, and `--json` writes the full result. It is read-only. The same
+snapshot appears in the Auto desk panel: closed sample, win rate, net, the
+late-window baseline scaled to that sample, and the delta, with an explicit
+"insufficient sample" label below 20 trades.
+
+`tools/backtest_dex_movers.py` freezes the eight most liquid non-major perps at
+the 2026-12-10 snapshot (ZEC, NEAR, XRP, ENA, LIT, XMR, PONS, VVV) and compares
+the live 50/100 DEX rule, a wider 100/200 bracket, the NEW turnover controls and
+the full NEW tuned rule over a recent window. The 30-day run lost money on every
+rule and on both 15m and 1h; the live raw rule was the worst. No DEX setting was
+changed. The table and caveats are in the research note.
+
+`tools/backtest_stand_aside.py` asks whether the agent's stand-aside rule would have
+beaten either fixed rule on the same frozen basket. It walks the agent forward bar by
+bar (each review sees only candles up to that bar), applies one pick to the whole
+universe like the desk, and blocks new entries while flat. Stand-aside cut the loss
+against both always-EMA and always-breakout in all four interval/rule pairs, but every
+mode stayed negative. Read it as a turnover filter, not an edge: net per trade was
+still worse than the fixed rules on most pairs.
+
+The server also starts a read-only **newer-listing out-of-sample watcher**. Every
+six hours it looks for a perp listed after XTEN that has reached 15 days, then
+runs the tuned NEW rule on that coin's first 15 days and, once there is at least
+a day after day 15, on the day-15-onward window. Results land in
+`data/oos-watch/` and `data/oos-watch.json`; `/api/state` exposes the status.
+Run it manually with `python3 paper_desk/oos_watch.py` (`--status`, `--dry-run`,
+`--force`). Until a post-XTEN perp reaches 15 days it records a clear no-match
+status instead of failing.
 
 ## Remote access
 
@@ -285,3 +372,14 @@ Read-only: it never writes an entry.
 | `paper_desk/` | local paper-trading engine, limit orders, journal API and terminal UI |
 | `tests/` | offline paper-engine tests, also run by `tools/check_all.py` |
 | `tools/` | runner, verifier, gate check, journal query, packager and CI checks; not part of the pinned release |
+
+## Desk agent & exit guards
+
+- `paper_desk/desk_agent.py` runs in-process every 60s (status: `data/desk-agent.json`). It only wakes a stalled auto loop and disables copy mode after 20min of sustained copy-feed errors; it never increases risk, enables auto/copy, or places orders.
+- `paper_desk/scout_agent.py` runs in-process every 60s (status: `data/scout-agent.json`, surfaced read-only as `scout_agent` in `/api/state`). It scans the public universe for top movers, volume leaders, funding extremes, fresh EMA crosses on the top findings (1m/5m/15m) and new listings, excluding held/cooling coins. Advisory only: it never places orders or changes auto/copy config.
+- 2-slot backtest (`tools/backtest_slots.py`, 72h on a shared $100 account): 1 slot net -$86.90 (1058 trades, $79.06 fees) vs 2 slots net -$92.46 (1398 trades, $84.18 fees) — both deeply negative and 2 slots worse, so live stays at 1 slot. Bar-close ticking makes sim turnover an upper bound vs the live 10s loop.
+- Copied positions are never auto-flipped by EMA — only stop/take or the source wallet's exit closes them.
+- Flip backtest (72h, 8 coins): trend-confirm+min-hold was worse than the current signal-cross flip on the live breakout pick, so the signal-cross rule was kept. Churn remains an agent recommendation, not an automatic change.
+- The auto desk scans all three intervals every tick: the selected interval owns exits/brackets/sizing, and fresh crosses on the other two are also eligible entries. Cooldowns are per-symbol.
+
+Autotuner (report-only): `python3 tools/autotune.py --days 2` replays the live desk rules over fetched public candles and ranks one-factor variants (deploy fraction, risk backstop, stop/take multipliers, cooldown, trend confirmation) against the live baseline. It never writes desk config — winners are for a human to judge. 1-day smoke (10 coins): every variant net-negative on a choppy day (baseline -$46.66/422 trades); 20-bar cooldown was least-bad (-$34.16, lowest drawdown). Rows under 30 trades are flagged underpowered/overfit-prone.

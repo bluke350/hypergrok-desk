@@ -1,0 +1,180 @@
+{
+  "auto_apply": {
+    "applied": {
+      "interval": "15m",
+      "max_drawdown_pct": 5.0,
+      "sizing": "normal"
+    },
+    "at": "2026-12-14T05:24:54Z",
+    "auto": {
+      "active_coin": "ETH",
+      "coin": "EVERY",
+      "copy_enabled": true,
+      "copy_last_action": {
+        "action": "open",
+        "coin": "ETH",
+        "notional": 42.70102131129042,
+        "price": 1478.9,
+        "side": "short",
+        "source_entry": 1486.38,
+        "source_wallet": "0xcf3f419d08a5bdc2c6e5fbd9ad70904c5420f95f",
+        "stop_bps": 75.0,
+        "take_bps": 150.0,
+        "ts": "2026-12-14T03:11:21Z"
+      },
+      "copy_last_error": null,
+      "copy_last_run": "2026-12-14T05:24:52Z",
+      "copy_scale": 0.5,
+      "copy_seen": {
+        "BTC": {
+          "opened_at": "2026-12-14T03:08:26Z",
+          "side": "short",
+          "source_entry": 47656.3,
+          "wallet": "0xcf3f419d08a5bdc2c6e5fbd9ad70904c5420f95f"
+        },
+        "ETH": {
+          "opened_at": "2026-12-14T03:11:21Z",
+          "side": "short",
+          "source_entry": 1486.38,
+          "wallet": "0xcf3f419d08a5bdc2c6e5fbd9ad70904c5420f95f"
+        }
+      },
+      "copy_wallets": [
+        "0xcf3f419d08a5bdc2c6e5fbd9ad70904c5420f95f"
+      ],
+      "enabled": true,
+      "equity_peak": 105.13872909560607,
+      "interval": "15m",
+      "last_action": {
+        "coin": "SOL",
+        "interval": "15m",
+        "leverage": 1.3333333333333335,
+        "notional": 136.6811957176643,
+        "price": 57.693,
+        "reason": "ema_cross",
+        "score": 0.14030356672120248,
+        "side": "long",
+        "sizing": "normal",
+        "stop_bps": 75.0,
+        "strategy": "ema",
+        "trend_age": 1,
+        "ts": "2026-12-14T03:01:23Z"
+      },
+      "last_error": null,
+      "last_run": "2026-12-14T05:24:39Z",
+      "last_signal": "ETH short",
+      "leverage": 3.0,
+      "max_drawdown_pct": 5.0,
+      "new_listings": {
+        "checked_at": "2026-12-14T05:24:52Z",
+        "coins": [
+          {
+            "age_days": 48.2,
+            "coin": "XTEN"
+          }
+        ],
+        "pending": 0
+      },
+      "paused_at": null,
+      "paused_drawdown_pct": null,
+      "paused_reason": null,
+      "revision": 27,
+      "sizing": "normal",
+      "strategy": "auto",
+      "strategy_pick": null,
+      "strategy_reason": null,
+      "strategy_reviewed_at": null,
+      "strategy_scores": null
+    },
+    "blocked": []
+  },
+  "base_url": "https://api.x.ai/v1",
+  "checked_at": "2026-12-15T15:44:38Z",
+  "confidence": "low",
+  "configured": true,
+  "last_error": "xAI API request timed out",
+  "model": "grok-4.7",
+  "next_check": "Keep paper history, run sizing=normal and interval=15m, and collect 26 more closed trades (to 50) without resetting. Pass only if net_after_fees > 0 and expectancy_per_trade > 0 and fees/gross_profit <= 0.4; fail if net_after_fees <= 0 or expectancy <= 0.",
+  "ok": false,
+  "overseer": {
+    "auto_apply_safe": true,
+    "enabled": true,
+    "interval_seconds": 1800.0,
+    "last_run_at": "2026-12-15T15:44:38Z"
+  },
+  "recommendations": [
+    {
+      "current": "aggressive",
+      "priority": "high",
+      "reason": "Live-readiness expectancy is -0.038 and net after fees is -0.915 on 24 closes. Aggressive size amplifies a non-positive edge; digest fees ($6.30) already dwarf the small positive book.",
+      "setting": "sizing",
+      "suggested": "normal"
+    },
+    {
+      "current": "5m",
+      "priority": "high",
+      "reason": "Churn is the drag: 17\u201339 fills/day, Dec 13 net -3.78 after $2.20 fees, and every 1-day autotune run lost money after $36\u201347 fees on 339\u2013422 trades. Slower bars cut fee churn without chasing a losing tune.",
+      "setting": "interval",
+      "suggested": "15m"
+    },
+    {
+      "current": "10.0",
+      "priority": "medium",
+      "reason": "Net-after-fees gate is negative, so tighten the pause cap. Realized peak-to-trough is only 1.3%, so 10% has not been tested; 5% stops a bad regime sooner without raising risk.",
+      "setting": "max_drawdown_pct",
+      "suggested": "5.0"
+    },
+    {
+      "current": null,
+      "priority": "low",
+      "reason": "Do not apply autotune cooldown_bars, risk_frac, deploy_frac, or confirm_bars. Best 1-day run is still -34.16 net with 34.8% drawdown. Forward XTEN is insufficient_sample (4 trades). No coin or strategy switch.",
+      "setting": "none",
+      "suggested": null
+    }
+  ],
+  "snapshot_digest": {
+    "auto": {
+      "active_coin": "BTC",
+      "copy_enabled": true,
+      "copy_scale": 0.25,
+      "copy_wallets": [
+        "0xcf3f419d08a5bdc2c6e5fbd9ad70904c5420f95f"
+      ],
+      "enabled": true,
+      "interval": "15m",
+      "last_action": {
+        "coin": "PENDLE",
+        "interval": "5m",
+        "leverage": 1.0,
+        "notional": 48.01212116502827,
+        "price": 0.87279,
+        "reason": "ema_cross",
+        "score": 0.5608997312797607,
+        "side": "short",
+        "sizing": "normal",
+        "stop_bps": 150.0,
+        "strategy": "ema",
+        "trend_age": 1,
+        "ts": "2026-12-15T13:31:30Z"
+      },
+      "last_error": null,
+      "last_signal": "BTC short",
+      "max_drawdown_pct": 10.0,
+      "paused_reason": null,
+      "sizing": "normal",
+      "strategy": "auto"
+    },
+    "equity": 93.85558735765977,
+    "positions_open": 2,
+    "return_pct": -6.1444126423402246
+  },
+  "summary": "Paper books conflict and the sample is too short to treat as an edge: live-readiness net after fees is -0.92 with negative expectancy on 24 closes over 0.75 days, while the digest shows a small positive that fees already consume. Autotune\u2019s 1-day window is entirely net-negative with $36\u201347 fees and 35%+ drawdowns, so do not adopt those params. De-risk size and cadence only; leave copy, strategy, and universe unchanged.",
+  "version": 1,
+  "watchouts": [
+    "PnL definitions disagree (live-readiness -0.92 on 24 trades vs digest +2.39 on 56 vs account +3.5%); treat none as verified edge.",
+    "Autotune is a 1-day, high-fee, high-DD overfit; all top runs are net-negative.",
+    "Digest max_drawdown_pct_curve of 100% looks like a data bug, not a tradable signal.",
+    "Copy recent exits are small and mostly positive, so do not toggle copy on this sample; it stays paper-only and is not live-ready.",
+    "Open SOL/BTC/ETH positions are untouched by these parameter suggestions."
+  ]
+}

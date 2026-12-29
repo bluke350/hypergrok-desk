@@ -6,7 +6,11 @@
 /trading-desk/data/paper-state.json
 /trading-desk/data/paper-state.tmp
 /trading-desk/data/paper-server.log
+/trading-desk/data/listing-ages.json
+/trading-desk/data/listing-ages.tmp
 /desk-checks.json
 __pycache__/
 *.pyc
 .DS_Store
+/trading-desk/data/desk-agent.json
+/trading-desk/data/desk-agent.tmp

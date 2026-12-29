@@ -1,0 +1,252 @@
+{
+  "window_days": 2.0,
+  "coins": [
+    "BTC",
+    "ENA",
+    "ETH",
+    "HYPE",
+    "NEAR",
+    "PONS",
+    "SOL",
+    "XMR",
+    "XRP",
+    "ZEC"
+  ],
+  "events": 36480,
+  "baseline_label": "baseline(live)",
+  "baseline_net_pnl": -64.1,
+  "note": "REPORT ONLY: nothing applied to live config. Rows with underpowered=true have <30 trades and are overfit-prone.",
+  "runs": [
+    {
+      "final_equity": 48.32,
+      "net_pnl": -51.68,
+      "return_pct": -51.68,
+      "trades": 678,
+      "flips": 104,
+      "win_rate_pct": 31.7,
+      "fees": 52.79,
+      "max_drawdown_pct": 51.81,
+      "label": "risk_frac=0.005",
+      "params": {
+        "deploy_frac": 0.9,
+        "risk_frac": 0.005,
+        "stop_mult": 1.0,
+        "take_mult": 1.0,
+        "cooldown_bars": 10,
+        "confirm_bars": 3
+      },
+      "is_baseline": false,
+      "underpowered": false
+    },
+    {
+      "final_equity": 47.52,
+      "net_pnl": -52.48,
+      "return_pct": -52.48,
+      "trades": 678,
+      "flips": 104,
+      "win_rate_pct": 31.7,
+      "fees": 51.16,
+      "max_drawdown_pct": 53.0,
+      "label": "deploy_frac=0.5",
+      "params": {
+        "deploy_frac": 0.5,
+        "risk_frac": 0.02,
+        "stop_mult": 1.0,
+        "take_mult": 1.0,
+        "cooldown_bars": 10,
+        "confirm_bars": 3
+      },
+      "is_baseline": false,
+      "underpowered": false
+    },
+    {
+      "final_equity": 44.12,
+      "net_pnl": -55.88,
+      "return_pct": -55.88,
+      "trades": 657,
+      "flips": 109,
+      "win_rate_pct": 32.1,
+      "fees": 59.09,
+      "max_drawdown_pct": 56.68,
+      "label": "stop_mult=1.5",
+      "params": {
+        "deploy_frac": 0.9,
+        "risk_frac": 0.02,
+        "stop_mult": 1.5,
+        "take_mult": 1.0,
+        "cooldown_bars": 10,
+        "confirm_bars": 3
+      },
+      "is_baseline": false,
+      "underpowered": false
+    },
+    {
+      "final_equity": 40.41,
+      "net_pnl": -59.59,
+      "return_pct": -59.59,
+      "trades": 682,
+      "flips": 105,
+      "win_rate_pct": 32.8,
+      "fees": 66.35,
+      "max_drawdown_pct": 60.04,
+      "label": "take_mult=0.75",
+      "params": {
+        "deploy_frac": 0.9,
+        "risk_frac": 0.02,
+        "stop_mult": 1.0,
+        "take_mult": 0.75,
+        "cooldown_bars": 10,
+        "confirm_bars": 3
+      },
+      "is_baseline": false,
+      "underpowered": false
+    },
+    {
+      "final_equity": 39.7,
+      "net_pnl": -60.3,
+      "return_pct": -60.3,
+      "trades": 521,
+      "flips": 104,
+      "win_rate_pct": 27.8,
+      "fees": 49.89,
+      "max_drawdown_pct": 60.74,
+      "label": "cooldown_bars=20",
+      "params": {
+        "deploy_frac": 0.9,
+        "risk_frac": 0.02,
+        "stop_mult": 1.0,
+        "take_mult": 1.0,
+        "cooldown_bars": 20,
+        "confirm_bars": 3
+      },
+      "is_baseline": false,
+      "underpowered": false
+    },
+    {
+      "final_equity": 37.86,
+      "net_pnl": -62.14,
+      "return_pct": -62.14,
+      "trades": 655,
+      "flips": 104,
+      "win_rate_pct": 32.5,
+      "fees": 62.02,
+      "max_drawdown_pct": 62.56,
+      "label": "take_mult=1.5",
+      "params": {
+        "deploy_frac": 0.9,
+        "risk_frac": 0.02,
+        "stop_mult": 1.0,
+        "take_mult": 1.5,
+        "cooldown_bars": 10,
+        "confirm_bars": 3
+      },
+      "is_baseline": false,
+      "underpowered": false
+    },
+    {
+      "final_equity": 37.06,
+      "net_pnl": -62.94,
+      "return_pct": -62.94,
+      "trades": 676,
+      "flips": 106,
+      "win_rate_pct": 31.7,
+      "fees": 63.56,
+      "max_drawdown_pct": 63.34,
+      "label": "confirm_bars=1",
+      "params": {
+        "deploy_frac": 0.9,
+        "risk_frac": 0.02,
+        "stop_mult": 1.0,
+        "take_mult": 1.0,
+        "cooldown_bars": 10,
+        "confirm_bars": 1
+      },
+      "is_baseline": false,
+      "underpowered": false
+    },
+    {
+      "final_equity": 35.9,
+      "net_pnl": -64.1,
+      "return_pct": -64.1,
+      "trades": 678,
+      "flips": 104,
+      "win_rate_pct": 31.7,
+      "fees": 63.21,
+      "max_drawdown_pct": 64.5,
+      "label": "baseline(live)",
+      "params": {
+        "deploy_frac": 0.9,
+        "risk_frac": 0.02,
+        "stop_mult": 1.0,
+        "take_mult": 1.0,
+        "cooldown_bars": 10,
+        "confirm_bars": 3
+      },
+      "is_baseline": true,
+      "underpowered": false
+    },
+    {
+      "final_equity": 34.11,
+      "net_pnl": -65.89,
+      "return_pct": -65.89,
+      "trades": 677,
+      "flips": 104,
+      "win_rate_pct": 31.6,
+      "fees": 63.14,
+      "max_drawdown_pct": 66.26,
+      "label": "cooldown_bars=5",
+      "params": {
+        "deploy_frac": 0.9,
+        "risk_frac": 0.02,
+        "stop_mult": 1.0,
+        "take_mult": 1.0,
+        "cooldown_bars": 5,
+        "confirm_bars": 3
+      },
+      "is_baseline": false,
+      "underpowered": false
+    },
+    {
+      "final_equity": 30.22,
+      "net_pnl": -69.78,
+      "return_pct": -69.78,
+      "trades": 698,
+      "flips": 103,
+      "win_rate_pct": 31.2,
+      "fees": 66.82,
+      "max_drawdown_pct": 70.19,
+      "label": "stop_mult=0.75",
+      "params": {
+        "deploy_frac": 0.9,
+        "risk_frac": 0.02,
+        "stop_mult": 0.75,
+        "take_mult": 1.0,
+        "cooldown_bars": 10,
+        "confirm_bars": 3
+      },
+      "is_baseline": false,
+      "underpowered": false
+    },
+    {
+      "final_equity": 29.38,
+      "net_pnl": -70.62,
+      "return_pct": -70.62,
+      "trades": 678,
+      "flips": 104,
+      "win_rate_pct": 31.7,
+      "fees": 68.61,
+      "max_drawdown_pct": 71.11,
+      "label": "risk_frac=0.03",
+      "params": {
+        "deploy_frac": 0.9,
+        "risk_frac": 0.03,
+        "stop_mult": 1.0,
+        "take_mult": 1.0,
+        "cooldown_bars": 10,
+        "confirm_bars": 3
+      },
+      "is_baseline": false,
+      "underpowered": false
+    }
+  ]
+}

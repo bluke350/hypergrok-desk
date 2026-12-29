@@ -11,6 +11,8 @@ touch any native store, and claims no persistent memory. It proves three things:
 With --runner none (default) it writes the assembled pass and prints its path: a
 prompt-only pass you can paste into any chat model. With --runner claude it pipes
 the same prompt to the local `claude -p` CLI and records the answer beside it.
+With --runner ollama it sends the same prompt to the local Ollama model pinned
+below (qwen2.5:7b, GPU via Vulkan on the RX 580) and records the answer beside it.
 
 Read-only by design: it never reads a key, never calls /exchange, never sends an
 order. It refuses an --ask that looks like it contains key material.
@@ -24,13 +26,20 @@ import argparse
 import datetime as dt
 import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate_check  # noqa: E402  (sibling module in tools/)
+
+# Pinned local model, shared with 7desk: qwen2.5:7b fits fully on the RX 580
+# (8GB, Vulkan) at ~20 tok/s. Override with OLLAMA_MODEL / --model.
+OLLAMA_BASE = os.environ.get("OLLAMA_BASE_URL", "http://127.0.0.1:11434").rstrip("/")
+PINNED_MODEL = os.environ.get("OLLAMA_MODEL", "qwen2.5:7b")
 
 TAG = "v1.10.2"
 PINNED_COMMIT = "e9f32dd8ea58749780257cb688b5765762ff61e7"
@@ -203,6 +212,26 @@ def journal_pass(
     return path
 
 
+def run_ollama(prompt: str, model: str, timeout: int) -> str:
+    """Send the assembled pass to the pinned local Ollama model; return its reply."""
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "stream": False,
+        "keep_alive": "30m",
+        "options": {"temperature": 0.2, "num_predict": 2048},
+    }
+    req = urllib.request.Request(
+        f"{OLLAMA_BASE}/api/chat",
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        body = json.loads(resp.read().decode("utf-8"))
+    return str((body.get("message") or {}).get("content") or "").strip()
+
+
 def build_prompt(record: dict, ask: str, desk_root: Path, checkout: Path) -> str:
     rules = checkout / "skills" / "desk-operating-model" / "SKILL.md"
     writable = record["role"] == "execution-trader"
@@ -254,7 +283,13 @@ def main(argv: list[str] | None = None) -> int:
         default=str(Path(__file__).resolve().parents[1]),
         help="path to the trading-desk folder",
     )
-    parser.add_argument("--runner", choices=("none", "claude"), default="none")
+    parser.add_argument("--runner", choices=("none", "claude", "ollama"), default="none")
+    parser.add_argument(
+        "--model",
+        default=PINNED_MODEL,
+        help=f"local Ollama model for --runner ollama (default: {PINNED_MODEL}, "
+        "the shared pinned model; override via OLLAMA_MODEL=... too)",
+    )
     parser.add_argument(
         "--answer-file",
         default=None,
@@ -351,6 +386,18 @@ def main(argv: list[str] | None = None) -> int:
         output = answer_path.read_text(encoding="utf-8").strip()
         result["answer_file"] = str(answer_path)
         result["answer_sha256"] = sha256(output.encode("utf-8"))
+
+    if args.runner == "ollama":
+        result["model"] = args.model
+        result["ollama_base"] = OLLAMA_BASE
+        try:
+            output = run_ollama(prompt, args.model, args.timeout)
+        except Exception as exc:
+            print(f"FAIL runner: ollama ({args.model} @ {OLLAMA_BASE}): {exc}", file=sys.stderr)
+            return 4
+        if not output:
+            result["runner_stderr"] = "ollama returned an empty response"
+            result["runner_exit"] = 1
 
     if args.runner == "claude":
         try:

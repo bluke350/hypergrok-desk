@@ -8,8 +8,9 @@ const COIN_NAMES = { BTC: "Bitcoin", ETH: "Ethereum", SOL: "Solana", HYPE: "Hype
 const INTERVALS = ["1m", "5m", "15m", "1h", "4h"];
 const INTERVAL_HOURS = { "1m": 6, "5m": 24, "15m": 72, "1h": 168, "4h": 720 };
 const FEE_RATE = 0.00045;
-const AUTO_STRATEGY_NAMES = { ema: "EMA 9/21", breakout: "Breakout 20" };
-const AUTO_UNIVERSE_NAMES = { DEX: "DEX movers", ALL: "4 majors", BTC: "BTC", ETH: "ETH", SOL: "SOL", HYPE: "HYPE" };
+const AUTO_STRATEGY_NAMES = { ema: "EMA 9/21", breakout: "Breakout 20", auto: "Agent", flat: "Stand aside" };
+const AUTO_UNIVERSE_NAMES = { EVERY: "All universes", NEW: "New listings", DEX: "DEX movers", ALL: "4 majors", BTC: "BTC", ETH: "ETH", SOL: "SOL", HYPE: "HYPE" };
+const AUTO_SIZING_NAMES = { normal: "Normal risk", aggressive: "Aggressive risk" };
 
 const S = {
   coin: "BTC",
@@ -29,13 +30,28 @@ const S = {
   state: null,
   candles: [],
   auto: null,
+  forward: null,
+  scout: null,
+  scoutCrossesPrimed: false,
+  seenScoutCrosses: {},
   autoBusy: false,
   submitting: false,
   refreshing: false,
   lastError: "",
+  resetRevision: null,
+  resetBusy: false,
+  lastStateAt: 0,
+  lastStateError: "",
+  notifyEnabled: false,
+  heartbeatState: "",
+  focusCandles: [],
+  focusMinutes: 15,
+  focusLoading: false,
+  focusError: "",
 };
 
 let chart = null;
+let focusChart = null;
 let toastTimer = null;
 
 // -- formatting ------------------------------------------------------------
@@ -118,7 +134,11 @@ async function api(path, options = {}) {
   } catch {
     throw new Error(text || `HTTP ${response.status}`);
   }
-  if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+  if (!response.ok) {
+    const failure = new Error(payload.error || `HTTP ${response.status}`);
+    failure.payload = payload;
+    throw failure;
+  }
   return payload;
 }
 
@@ -126,6 +146,246 @@ function setFeed(state, label) {
   const pill = $("#feedStatus");
   pill.dataset.state = state;
   $("#feedLabel").textContent = label;
+}
+
+function fmtAgo(seconds) {
+  const n = Math.max(0, Math.round(Number(seconds) || 0));
+  if (n < 60) return `${n}s ago`;
+  if (n < 3600) return `${Math.round(n / 60)}m ago`;
+  if (n < 86400) return `${(n / 3600).toFixed(1)}h ago`;
+  return `${Math.round(n / 86400)}d ago`;
+}
+
+function shortAge(seconds) {
+  const n = Math.max(0, Math.round(Number(seconds) || 0));
+  if (n < 60) return `${n}s`;
+  if (n < 3600) return `${Math.round(n / 60)}m`;
+  return `${Math.round(n / 3600)}h`;
+}
+
+function renderFeed(data = S.state) {
+  const banner = $("#feedBanner");
+  if (!banner) return;
+  const health = data?.feed_health || {};
+  const stale = Boolean(data?.stale);
+  const stalled = Boolean(health.stalled ?? stale);
+  const error = health.last_error || data?.error || "";
+  if (!stale && !stalled && !error) {
+    banner.hidden = true;
+    return;
+  }
+  banner.hidden = false;
+  banner.classList.toggle("stalled", stalled);
+  $("#feedBannerTitle").textContent = stalled ? "Market feed stalled" : "Market feed degraded";
+  const parts = [];
+  if (health.last_success_at) {
+    const age = health.age_seconds;
+    parts.push(`last successful read ${fmtAgo(age)} (${fmtClock(health.last_success_at)})`);
+  } else {
+    parts.push("no successful market read yet");
+  }
+  if (error) parts.push(String(error));
+  parts.push("paper marks and stops are frozen until the feed recovers");
+  $("#feedBannerText").textContent = parts.join(" · ");
+  setFeed(stalled ? "offline" : "warning", stalled ? "FEED STALLED" : "FEED STALE");
+}
+
+function renderHeartbeat() {
+  const pill = $("#deskHeartbeat");
+  if (!pill) return;
+  const label = $("#deskHeartbeatLabel");
+  const now = Date.now();
+  const age = S.lastStateAt ? (now - S.lastStateAt) / 1000 : null;
+  let state = "connecting";
+  let text = "DESK CONNECTING";
+  if (!navigator.onLine) {
+    state = "offline";
+    text = "DESK OFFLINE";
+  } else if (age !== null) {
+    // Background tabs are timer-throttled by the browser (down to ~1/min),
+    // so don't declare the desk stale/offline just for being unfocused.
+    const liveFor = document.hidden ? 75 : 12;
+    const staleFor = document.hidden ? 180 : 30;
+    if (age <= liveFor) {
+      state = "live";
+      text = `DESK LIVE · ${Math.max(0, Math.round(age))}s`;
+    } else if (age <= staleFor) {
+      state = "warning";
+      text = `DESK STALE · ${Math.round(age)}s`;
+    } else {
+      state = "offline";
+      text = `DESK OFFLINE · ${Math.round(age)}s`;
+    }
+  }
+  pill.dataset.state = state;
+  label.textContent = text;
+  const previous = S.heartbeatState;
+  S.heartbeatState = state;
+  if (previous && previous !== state && (state === "warning" || state === "offline")) {
+    notifyDesk(state, age);
+  }
+  const ageText = age === null ? "" : ` ${shortAge(age)}`;
+  const title =
+    state === "live"
+      ? `● ${shortAge(age)} · Paper Desk`
+      : state === "warning"
+        ? `⚠ stale ${shortAge(age)} · Paper Desk`
+        : state === "offline"
+          ? `⛔ offline${ageText} · Paper Desk`
+          : "Paper Desk · connecting";
+  if (document.title !== title) document.title = title;
+  const auto = S.auto;
+  const tick = $("#autoTick");
+  if (tick) {
+    if (!auto) {
+      tick.textContent = "waiting";
+      tick.className = "";
+    } else if (!auto.enabled) {
+      tick.textContent = "paused";
+      tick.className = "";
+    } else {
+      const lastRun = Date.parse(auto.last_run || "");
+      if (!Number.isFinite(lastRun)) {
+        tick.textContent = "unknown";
+        tick.className = "";
+      } else {
+        const seconds = Math.max(0, Math.round((now - lastRun) / 1000));
+        tick.textContent = fmtAgo(seconds);
+        tick.className = seconds > 120 ? "stale" : seconds > 60 ? "warn" : "";
+      }
+    }
+  }
+  const footer = $("#lastUpdated");
+  if (footer) {
+    footer.textContent =
+      age === null
+        ? "waiting for first tick…"
+        : `desk updated ${fmtAgo(age)} · ${fmtClock(S.state?.as_of)}`;
+  }
+  pill.title =
+    age === null
+      ? "Waiting for the first desk update"
+      : `Last successful desk update ${fmtAgo(age)}${S.lastStateError ? ` · ${S.lastStateError}` : ""}`;
+}
+
+function sendNotification(title, body) {
+  if (!("Notification" in window) || Notification.permission !== "granted") return false;
+  try {
+    new Notification(title, {
+      body,
+      tag: "desk-heartbeat",
+      renotify: true,
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function notifyDesk(state, age) {
+  if (!S.notifyEnabled) return false;
+  const seconds = Math.max(0, Math.round(age || 0));
+  const title = state === "offline" ? "Paper desk offline" : "Paper desk stale";
+  const body = `Last desk update ${fmtAgo(seconds)}. ${
+    state === "offline"
+      ? "The page may be disconnected."
+      : "The connection is slowing down."
+  }`;
+  if (sendNotification(title, body)) return true;
+  S.notifyEnabled = false;
+  localStorage.setItem("deskNotify", "0");
+  renderNotifyButton();
+  return false;
+}
+
+function renderNotifyButton() {
+  const button = $("#notifyBtn");
+  if (!button) return;
+  if (!("Notification" in window)) {
+    button.disabled = true;
+    button.title = "Desktop notifications are not supported in this browser";
+    button.setAttribute("aria-label", "Desktop notifications are not supported");
+    return;
+  }
+  const on = S.notifyEnabled;
+  button.dataset.on = on ? "true" : "false";
+  button.setAttribute("aria-pressed", on ? "true" : "false");
+  if (on) {
+    button.title = "Desktop alerts on";
+    button.setAttribute("aria-label", "Disable desktop alerts");
+  } else if (Notification.permission === "denied") {
+    button.title = "Desktop alerts blocked in browser settings";
+    button.setAttribute("aria-label", "Desktop alerts blocked in browser settings");
+  } else {
+    button.title = "Enable desktop alerts";
+    button.setAttribute("aria-label", "Enable desktop alerts");
+  }
+}
+
+function initNotify() {
+  const button = $("#notifyBtn");
+  if (!button) return;
+  if (!("Notification" in window)) {
+    button.disabled = true;
+    button.title = "Desktop notifications are not supported in this browser";
+    button.setAttribute("aria-label", "Desktop notifications are not supported");
+    return;
+  }
+  S.notifyEnabled =
+    localStorage.getItem("deskNotify") === "1" &&
+    Notification.permission === "granted";
+  renderNotifyButton();
+}
+
+async function toggleNotify() {
+  if (!("Notification" in window)) {
+    showToast("This browser does not support desktop notifications.", "error");
+    return;
+  }
+  if (S.notifyEnabled) {
+    S.notifyEnabled = false;
+    localStorage.setItem("deskNotify", "0");
+    renderNotifyButton();
+    showToast("Desktop alerts off.", "success");
+    return;
+  }
+  if (Notification.permission === "denied") {
+    showToast("Notifications are blocked for this site. Enable them in browser settings.", "error");
+    return;
+  }
+  let permission = Notification.permission;
+  if (permission === "default") {
+    try {
+      permission = await Notification.requestPermission();
+    } catch {
+      permission = "denied";
+    }
+  }
+  if (permission !== "granted") {
+    showToast("Desktop alerts were not enabled.", "error");
+    renderNotifyButton();
+    return;
+  }
+  S.notifyEnabled = true;
+  const current = S.heartbeatState;
+  const age = S.lastStateAt ? (Date.now() - S.lastStateAt) / 1000 : 0;
+  const ok =
+    current === "warning" || current === "offline"
+      ? notifyDesk(current, age)
+      : sendNotification(
+          "Desktop alerts on",
+          "You will be notified if the paper desk goes stale or offline."
+        );
+  if (!ok) {
+    S.notifyEnabled = false;
+    localStorage.setItem("deskNotify", "0");
+    renderNotifyButton();
+    showToast("Desktop alerts are not available in this browser.", "error");
+    return;
+  }
+  localStorage.setItem("deskNotify", "1");
+  renderNotifyButton();
+  showToast("Desktop alerts on.", "success");
 }
 
 function showToast(message, type = "") {
@@ -200,6 +460,14 @@ function bindEvents() {
     syncControls();
     renderAll();
     loadCandles();
+    loadFocusCandles();
+  });
+
+  $("#focusTabs").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-focus]");
+    if (!button) return;
+    S.focusMinutes = Number(button.dataset.focus) || 15;
+    renderFocus();
   });
 
   $("#timeframes").addEventListener("click", (event) => {
@@ -262,6 +530,11 @@ function bindEvents() {
   $("#autoToggle").addEventListener("click", toggleAuto);
   $("#autoCoin").addEventListener("change", autoSettingsChanged);
   $("#autoStrategy").addEventListener("change", autoSettingsChanged);
+  $("#autoSizing").addEventListener("change", autoSettingsChanged);
+  $("#autoInterval").addEventListener("change", autoSettingsChanged);
+  $("#autoDrawdown").addEventListener("change", autoSettingsChanged);
+  $("#killSwitch").addEventListener("click", killSwitch);
+  const __grokBtn = $("#grokTuneBtn"); if (__grokBtn) __grokBtn.addEventListener("click", askGrokTune);
 
   $("#mobileTradeBar").addEventListener("click", (event) => {
     const side = event.target.closest("[data-mobile-side]");
@@ -270,6 +543,7 @@ function bindEvents() {
   });
   $("#ticketClose").addEventListener("click", closeTicketSheet);
   $("#ticketBackdrop").addEventListener("click", closeTicketSheet);
+  $("#notifyBtn").addEventListener("click", toggleNotify);
   $("#shortcutsBtn").addEventListener("click", openShortcuts);
   $("#shortcutsModal").addEventListener("click", (event) => {
     if (event.target.closest("[data-close-shortcuts]")) closeShortcuts();
@@ -289,7 +563,12 @@ function bindEvents() {
 // -- state -----------------------------------------------------------------
 
 function applyState(data) {
-  if (!data || !data.account) return;
+  if (!data) return;
+  renderFeed(data);
+  if (!data.account) {
+    S.lastError = data.error || "market data unavailable";
+    return;
+  }
   S.state = data;
   S.account = data.account;
   S.positions = Array.isArray(data.positions) ? data.positions : [];
@@ -298,6 +577,10 @@ function applyState(data) {
   S.journal = Array.isArray(data.journal) ? data.journal : [];
   S.curve = Array.isArray(data.equity_curve) ? data.equity_curve : [];
   S.auto = data.auto || null;
+  S.forward = data.forward_review || null;
+  S.scout = data.scout_agent || null;
+  S.grok = data.grok_tuner || null;
+  S.readiness = data.live_readiness || null;
   S.markets = data.markets || {};
   if (!S.markets[S.coin]) {
     const first = Object.keys(S.markets)[0];
@@ -312,11 +595,22 @@ async function refreshState() {
   if (S.refreshing) return;
   S.refreshing = true;
   try {
-    const data = await api("/api/state");
+    const data = await api("/api/state", { signal: AbortSignal.timeout(20000) });
+    S.lastStateAt = Date.now();
+    S.lastStateError = "";
     applyState(data);
-    setFeed("live", "LIVE · PAPER");
+    if (data.stale || data.feed_health?.stalled) {
+      renderFeed(data);
+    } else {
+      setFeed("live", "LIVE · PAPER");
+    }
     S.lastError = "";
+    renderHeartbeat();
   } catch (error) {
+    S.lastStateError = error.message;
+    if (error.payload) S.lastStateAt = Date.now();
+    renderHeartbeat();
+    renderFeed(error.payload || { error: error.message, stale: true });
     setFeed("offline", "FEED OFFLINE");
     if (S.lastError !== error.message) {
       S.lastError = error.message;
@@ -350,6 +644,67 @@ async function loadCandles() {
   }
 }
 
+async function loadFocusCandles() {
+  if (S.focusLoading) return;
+  S.focusLoading = true;
+  const coin = S.coin;
+  try {
+    const data = await api(
+      `/api/candles?coin=${encodeURIComponent(coin)}&interval=1m&hours=1`,
+      { signal: AbortSignal.timeout(20000) }
+    );
+    if (coin !== S.coin) return;
+    S.focusCandles = Array.isArray(data.candles) ? data.candles : [];
+    S.focusError = "";
+  } catch (error) {
+    if (coin !== S.coin) return;
+    S.focusError = error.message;
+  } finally {
+    S.focusLoading = false;
+    if (coin === S.coin) renderFocus();
+  }
+}
+
+function fmtFocusTime(timestamp) {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toISOString().slice(11, 16);
+}
+
+function renderFocus() {
+  const title = $("#focusTitle");
+  const meta = $("#focusMeta");
+  const empty = $("#focusEmpty");
+  const canvas = $("#focusChart");
+  if (!title || !meta || !empty || !canvas) return;
+  title.textContent = `Last ${S.focusMinutes} minutes`;
+  canvas.setAttribute(
+    "aria-label",
+    `Last ${S.focusMinutes} minutes of 1-minute ${S.coin} candles`
+  );
+  $$("#focusTabs [data-focus]").forEach((button) => {
+    const active = Number(button.dataset.focus) === S.focusMinutes;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+  const data = S.focusCandles.slice(-S.focusMinutes);
+  if (!data.length) {
+    empty.hidden = false;
+    empty.textContent = S.focusError || "waiting for 1m candles…";
+    meta.textContent = S.focusError || "waiting for 1m candles…";
+    if (focusChart) focusChart.setData([], S.focusMinutes);
+    return;
+  }
+  empty.hidden = true;
+  const first = data[0];
+  const last = data[data.length - 1];
+  const high = Math.max(...data.map((c) => c.high));
+  const low = Math.min(...data.map((c) => c.low));
+  const range = `${fmtFocusTime(first.t)}–${fmtFocusTime(last.t)} UTC`;
+  meta.textContent = `${S.coin} · 1m · ${data.length} bars · ${range} · H ${fmtPrice(high)} · L ${fmtPrice(low)} · last ${fmtPrice(last.close)}${S.focusError ? ` · ${S.focusError}` : ""}`;
+  if (focusChart) focusChart.setData(S.focusCandles, S.focusMinutes);
+}
+
 // -- rendering -------------------------------------------------------------
 
 function renderAll() {
@@ -363,8 +718,13 @@ function renderAll() {
   renderTicket();
   renderPulse();
   renderAuto();
+  renderForward();
+  notifyScoutCrosses();
+  renderScout();
+  renderGrok();
+  renderReadiness();
+  renderFeed();
   renderMobileBar();
-  $("#lastUpdated").textContent = fmtClock(S.state?.as_of);
 }
 
 function renderTicker() {
@@ -427,7 +787,7 @@ function renderAccount() {
       : "No closed trades";
 
   const values = S.curve.map((point) => Number(point.v)).filter(Number.isFinite);
-  if (values.length === 0) values.push(account.starting_equity || 10000, account.equity);
+  if (values.length === 0) values.push(account.starting_equity || 100, account.equity);
   if (values.length === 1) values.push(values[0]);
   const min = Math.min(...values);
   const max = Math.max(...values);
@@ -440,7 +800,7 @@ function renderAccount() {
     })
     .join(" ");
   $("#sparkPath").setAttribute("d", path);
-  $("#sparkPath").setAttribute("stroke", account.equity >= (account.starting_equity || 10000) ? "#4ade80" : "#fb7185");
+  $("#sparkPath").setAttribute("stroke", account.equity >= (account.starting_equity || 100) ? "#4ade80" : "#fb7185");
 }
 
 function renderPositions() {
@@ -597,21 +957,383 @@ function renderAuto() {
   toggle.classList.toggle("active", running);
   toggle.setAttribute("aria-checked", String(running));
   toggle.disabled = S.autoBusy;
-  const mode = auto?.coin || "DEX";
+  const mode = auto?.coin || "EVERY";
   const strategy = auto?.strategy || "ema";
+  const sizing = auto?.sizing || "normal";
   const coinSelect = $("#autoCoin");
   const strategySelect = $("#autoStrategy");
+  const sizingSelect = $("#autoSizing");
+  const intervalSelect = $("#autoInterval");
+  const drawdownInput = $("#autoDrawdown");
   if (document.activeElement !== coinSelect) coinSelect.value = mode;
   if (document.activeElement !== strategySelect) strategySelect.value = strategy;
-  $("#autoMeta").textContent = `${AUTO_STRATEGY_NAMES[strategy] || strategy} · ${AUTO_UNIVERSE_NAMES[mode] || mode} · ${auto?.interval || "1m"}`;
+  if (document.activeElement !== sizingSelect) sizingSelect.value = sizing;
+  if (document.activeElement !== intervalSelect) intervalSelect.value = auto?.interval || "1m";
+  if (document.activeElement !== drawdownInput) {
+    drawdownInput.value = String(auto?.max_drawdown_pct ?? 10);
+  }
+  const strategyLabel =
+    strategy === "auto"
+      ? `Agent${auto?.strategy_pick ? ` · ${AUTO_STRATEGY_NAMES[auto.strategy_pick] || auto.strategy_pick}` : ""}`
+      : AUTO_STRATEGY_NAMES[strategy] || strategy;
+  $("#autoMeta").textContent = `${strategyLabel} · ${AUTO_UNIVERSE_NAMES[mode] || mode} · ${auto?.interval || "1m"}`;
   $("#autoStatusRow").classList.toggle("running", running);
   $("#autoStatus").textContent = running ? "RUNNING" : "PAUSED";
-  $("#autoPair").textContent = auto ? `${mode} · ${auto.interval} · ${auto.leverage || 3}x cap` : "DEX · 1m · 3x cap";
+  const guard = Number(auto?.max_drawdown_pct ?? 10);
+  const sizingShort = sizing === "aggressive" ? "Aggressive" : "Normal";
+  $("#autoPair").textContent = auto
+    ? `${AUTO_UNIVERSE_NAMES[mode] || mode} · ${auto.interval} · ${sizingShort} · ${guard > 0 ? guard + "% DD" : "no DD"}`
+    : "All universes · 15m · 10% DD";
+  $("#killSwitch").disabled = S.autoBusy;
   $("#autoAction").textContent = fmtAutoAction(auto?.last_action);
   $("#autoSignal").textContent = auto?.last_signal ? auto.last_signal.toUpperCase() : "—";
   const error = auto?.last_error;
   $("#autoError").hidden = !error;
   $("#autoError").textContent = error || "";
+  const pause = auto?.paused_reason;
+  $("#autoPause").hidden = !pause;
+  $("#autoPause").textContent = pause ? `${pause}. Re-enable Auto desk to start a fresh run.` : "";
+  renderCandidates(auto);
+  renderAgentPick(auto);
+}
+
+function renderAgentPick(auto) {
+  const box = $("#autoPick");
+  if (!auto || auto.strategy !== "auto") {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const pick = auto.strategy_pick;
+  $("#autoPickValue").textContent = pick
+    ? AUTO_STRATEGY_NAMES[pick] || pick
+    : "scoring…";
+  const scores = auto.strategy_scores || {};
+  const parts = [];
+  for (const key of ["ema", "breakout"]) {
+    const raw = scores[key];
+    const value = Number(raw);
+    if (raw !== null && raw !== undefined && Number.isFinite(value)) {
+      parts.push(`${AUTO_STRATEGY_NAMES[key]} ${value >= 0 ? "+" : ""}${value.toFixed(0)} bps`);
+    }
+  }
+  const reason = auto.strategy_reason || "Scores EMA vs breakout on recent candles every four hours and stands aside when neither is positive.";
+  $("#autoPickReason").textContent = `${reason}${parts.length ? ` · ${parts.join(" / ")}` : ""}`;
+}
+
+function renderForward() {
+  const review = S.forward;
+  const summary = review?.summary || {};
+  const baseline = review?.baseline || {};
+  const min = Number(review?.min_trades || 20);
+  const trades = Number(summary.trades || 0);
+  $("#forwardTrades").textContent = `${trades} / ${min}`;
+  $("#forwardWin").textContent =
+    summary.win_rate === null || summary.win_rate === undefined
+      ? "—"
+      : `${Number(summary.win_rate).toFixed(0)}%`;
+  const net = Number(summary.net || 0);
+  const expected = Number(baseline.expected_at_sample || 0);
+  const delta = Number(review?.delta || 0);
+  $("#forwardNet").textContent = fmtSigned(net);
+  $("#forwardBase").textContent = fmtSigned(expected);
+  const deltaEl = $("#forwardDelta");
+  deltaEl.textContent = fmtSigned(delta);
+  deltaEl.className = delta > 0 ? "pos" : delta < 0 ? "neg" : "";
+  const verdictEl = $("#forwardVerdict");
+  if (review?.verdict === "insufficient_sample") {
+    verdictEl.textContent = trades ? `need ${Math.max(0, min - trades)} more` : "no sample";
+    verdictEl.className = "forward-verdict pending";
+  } else if (review?.verdict === "ahead") {
+    verdictEl.textContent = "ahead of baseline";
+    verdictEl.className = "forward-verdict pos";
+  } else {
+    verdictEl.textContent = "behind baseline";
+    verdictEl.className = "forward-verdict neg";
+  }
+  const note = $("#forwardNote");
+  if (!trades) {
+    note.textContent =
+      "No closed tagged NEW-rule trades yet. Entries placed after tagging carry meta.profile=\"new\"; the first round trip will appear here.";
+  } else {
+    const avg = Number(summary.avg_net || 0);
+    const strategies = summary.strategies || {};
+    const mix = Object.entries(strategies)
+      .map(([name, count]) => `${count} ${name}`)
+      .join(" / ");
+    note.textContent = `${summary.wins || 0} wins / ${summary.losses || 0} losses · ${fmtSigned(
+      avg
+    )}/trade${mix ? ` · ${mix}` : ""} · late-window baseline ${fmtSigned(
+      expected
+    )} at this sample.`;
+  }
+  const allEl = $("#forwardAll");
+  if (allEl) {
+    const wide = review?.breakdown || {};
+    const overall = wide.overall || {};
+    const allTrades = Number(overall.trades || 0);
+    if (!allTrades) {
+      allEl.textContent = "All closed trades: none yet.";
+    } else {
+      const fmtGroup = (groups, limit) =>
+        Object.entries(groups || {})
+          .sort((a, b) => Number(b[1].trades || 0) - Number(a[1].trades || 0))
+          .slice(0, limit)
+          .map(([name, row]) => `${name} ${row.trades} · ${fmtSigned(Number(row.net || 0))}`)
+          .join(" · ");
+      const byProfile = fmtGroup(wide.by_profile, 5);
+      const byCoin = fmtGroup(wide.by_coin, 5);
+      allEl.textContent =
+        `All closed trades: ${allTrades} · net ${fmtSigned(Number(overall.net || 0))}` +
+        (byProfile ? ` | profile: ${byProfile}` : "") +
+        (byCoin ? ` | coins: ${byCoin}` : "");
+    }
+  }
+}
+
+function notifyScoutCrosses() {
+  const scout = S.scout;
+  const findings = Array.isArray(scout?.findings) ? scout.findings : [];
+  const current = {};
+  let fresh = [];
+  for (const finding of findings) {
+    const cross = finding.fresh_cross;
+    if (!cross || !finding.coin) continue;
+    const coin = String(finding.coin).toUpperCase();
+    const key = `${coin}:${cross.interval}:${cross.direction}`;
+    current[key] = true;
+    if (!(key in S.seenScoutCrosses)) fresh.push({ coin, cross });
+  }
+  // Drop crosses that have disappeared so a later re-cross alerts again.
+  S.seenScoutCrosses = current;
+  if (!S.scoutCrossesPrimed) {
+    S.scoutCrossesPrimed = true;
+    return;
+  }
+  if (!fresh.length || !S.notifyEnabled || !("Notification" in window)) return;
+  const label = fresh
+    .map(({ coin, cross }) => `${coin} ${cross.direction} ${cross.interval}`)
+    .slice(0, 3)
+    .join(", ");
+  const more = fresh.length > 3 ? ` +${fresh.length - 3} more` : "";
+  sendNotification("Scout fresh cross", `${label}${more} — advisory only, no trade placed.`);
+}
+
+
+
+function renderReadiness() {
+  const list = $("#readinessList"); if (!list) return;
+  const r = S.readiness || {};
+  const meta = $("#readinessMeta");
+  const summary = $("#readinessSummary");
+  const gates = Array.isArray(r.gates) ? r.gates : [];
+  const pass = Number(r.passed || 0), total = Number(r.total || gates.length || 0);
+  if (meta) meta.textContent = total ? `${pass}/${total} gates · ${r.live_ready_paper_gates ? "PAPER READY" : "NOT READY"} · live exec ${r.live_execution_enabled ? "ON" : "OFF"}` : "unavailable";
+  if (summary) {
+    const m = r.metrics || {};
+    summary.textContent = `Net ${Number(m.net_after_fees||0).toFixed(2)} after fees · ${m.closed_trades||0} closes · PF ${m.profit_factor ?? "—"} · DD ${Number(m.max_drawdown_pct||0).toFixed(2)}% · expectancy ${m.expectancy_per_trade ?? "—"}. ${r.disclaimer || ""}`;
+  }
+  const items = [];
+  gates.filter(g=>!g.ok).slice(0,6).forEach(g => items.push(`<div class="scout-row"><div><div><span class="scout-coin">FAIL</span><span class="scout-reason">${String(g.name)}</span></div><div class="scout-cross short">${String(g.value)} (target ${String(g.target)})</div></div><div class="scout-meta"><span>${String(g.detail||"").slice(0,140)}</span></div></div>`));
+  (r.next_actions||[]).slice(0,3).forEach(a => items.push(`<div class="scout-row"><div><div><span class="scout-coin">NEXT</span><span class="scout-reason">auto</span></div><div class="scout-cross long">${String(a).slice(0,180)}</div></div></div>`));
+  list.innerHTML = items.join("") || `<div class="scout-empty">Readiness data unavailable.</div>`;
+}
+function renderGrok() {
+  const list = $("#grokList");
+  if (!list) return;
+  const g = S.grok || {};
+  const meta = $("#grokMeta");
+  const summary = $("#grokSummary");
+  const note = $("#grokNote");
+  const checkedAt = g.checked_at;
+  const checkedMs = checkedAt ? Date.parse(checkedAt) : NaN;
+  const ageSeconds = checkedAt && Number.isFinite(checkedMs) ? Math.max(0, (Date.now() - checkedMs) / 1000) : null;
+  if (meta) {
+    const ov = g.overseer || {};
+    const next = ov.next_run_at ? ` · next ${new Date(ov.next_run_at).toLocaleTimeString([], {hour:"2-digit",minute:"2-digit"})}` : "";
+    if (!checkedAt) meta.textContent = g.configured ? "configured · not run" : "XAI_API_KEY not configured";
+    else meta.textContent = `${ageSeconds === null ? "checked" : fmtAgo(ageSeconds)} · ${g.model || "grok"} · ${g.confidence || "?"} confidence${next}`;
+    meta.classList.toggle("stale", ageSeconds !== null && ageSeconds > 1800);
+  }
+  if (summary) {
+    summary.textContent = g.summary || (g.configured ? "Ask Grok for bounded tuning advice. It reads desk state and never applies changes." : "Set XAI_API_KEY in the desk environment (or muskbot/.secrets.local) then ask Grok.");
+  }
+  if (note) {
+    const aa = g.auto_apply;
+    const aaTxt = aa && aa.applied && Object.keys(aa.applied).length ? ` Auto-applied de-risk: ${Object.entries(aa.applied).map(([k,v])=>`${k}=${v}`).join(", ")}.` : "";
+    const nc = g.next_check ? ` Next check: ${g.next_check}` : "";
+    note.textContent = (g.last_error ? `Last error: ${g.last_error}` : "Overseer runs in background; Apply buttons need your click.") + aaTxt + nc;
+    note.classList.toggle("warn", Boolean(g.last_error));
+  }
+  const recs = Array.isArray(g.recommendations) ? g.recommendations : [];
+  if (!recs.length) {
+    list.innerHTML = g.watchouts && g.watchouts.length ? `<div class="scout-empty">${(g.watchouts[0] || "").slice(0,140)}</div>` : `<div class="scout-empty">No Grok recommendations yet.</div>`;
+    return;
+  }
+  const applyable = (r) => {
+    if (!r || r.setting === "none" || r.suggested == null) return null;
+    const v = String(r.suggested).trim();
+    if (r.setting === "sizing" && v === "conservative") return { setting: "sizing", value: "normal", note: "→ normal (conservative≈normal)" };
+    if (r.setting === "sizing" && ["normal","aggressive"].includes(v)) return { setting: "sizing", value: v, note: `→ ${v}` };
+    if (r.setting === "interval" && ["1m","5m","15m"].includes(v)) return { setting: "interval", value: v, note: `→ ${v}` };
+    if (r.setting === "strategy" && ["ema","breakout","auto"].includes(v)) return { setting: "strategy", value: v, note: `→ ${v}` };
+    return null;
+  };
+  list.innerHTML = recs.slice(0, 5).map((r, idx) => {
+    const setting = String(r.setting || "none");
+    const sug = r.suggested == null ? "no change" : String(r.suggested);
+    const cur = r.current == null ? "" : ` (now ${String(r.current)})`;
+    const pri = String(r.priority || "low");
+    const app = applyable(r);
+    const btn = app ? `<button class="action action-buy grok-apply-btn" type="button" data-grok-apply="${app.setting}" data-grok-value="${app.value}">Apply ${app.note}</button>` : "";
+    return `
+      <div class="scout-row">
+        <div>
+          <div><span class="scout-coin">${setting}</span><span class="scout-reason">${pri}</span></div>
+          <div class="scout-cross ${pri === "high" ? "short" : "long"}">→ ${sug}${cur}</div>
+          ${btn}
+        </div>
+        <div class="scout-meta"><span>${String(r.reason || "").slice(0,160)}</span></div>
+      </div>`;
+  }).join("");
+  list.querySelectorAll("[data-grok-apply]").forEach((b) => b.addEventListener("click", async () => {
+    const setting = b.getAttribute("data-grok-apply");
+    const value = b.getAttribute("data-grok-value");
+    if (!window.confirm(`Apply Grok suggestion ${setting}=${value} to the paper desk? This changes live paper settings.`)) return;
+    b.disabled = true; b.textContent = "Applying…";
+    try {
+      const payload = { confirm: "apply", settings: { [setting]: value } };
+      const data = await api("/api/grok-apply", { method: "POST", body: JSON.stringify(payload), signal: AbortSignal.timeout(30000) });
+      if (data?.ok) { showToast(`Applied ${setting}=${value}`); if (data.state) applyState(data.state); }
+      else showToast(data?.error || "Apply failed", "error");
+    } catch (err) { showToast(err.message || "Apply failed", "error"); }
+    finally { b.disabled = false; b.textContent = `Apply ${setting}=${value}`; }
+  }));
+}
+
+async function askGrokTune() {
+  const btn = $("#grokTuneBtn");
+  if (btn) { btn.disabled = true; btn.textContent = "Asking Grok…"; }
+  try {
+    const data = await api("/api/grok-tune", { method: "POST", body: "{}" , signal: AbortSignal.timeout(120000) });
+    if (data && data.grok_tuner) S.grok = data.grok_tuner;
+    if (!data?.ok) showToast(data?.grok_tuner?.last_error || data?.error || "Grok tune failed", "error");
+    renderGrok();
+  } catch (err) {
+    showToast(err.message || "Grok tune failed", "error");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Ask Grok"; }
+  }
+}
+
+function renderScout() {
+  const list = $("#scoutList");
+  if (!list) return;
+  const scout = S.scout;
+  const meta = $("#scoutMeta");
+  const note = $("#scoutNote");
+  const checkedAt = scout?.checked_at;
+  const checkedMs = checkedAt ? Date.parse(checkedAt) : NaN;
+  const ageSeconds =
+    checkedAt && Number.isFinite(checkedMs) ? Math.max(0, (Date.now() - checkedMs) / 1000) : null;
+  const universe = Number(scout?.universe_count || 0);
+  meta.textContent = !checkedAt
+    ? "waiting for first scan…"
+    : `${ageSeconds === null ? "checked" : fmtAgo(ageSeconds)} · ${universe} coins scanned`;
+  meta.classList.toggle("stale", ageSeconds !== null && ageSeconds > 180);
+  if (scout?.last_error) {
+    note.classList.add("warn");
+    note.textContent = `Scout scan error: ${scout.last_error} — showing the last good scan${ageSeconds === null ? "" : ` (${fmtAgo(ageSeconds)})`}.`;
+  } else {
+    note.classList.remove("warn");
+    const llm = scout?.llm;
+    const llmNote = llm?.summary ? ` Local LLM (${llm.model || "qwen"}): ${llm.summary}` : (llm?.error ? ` Local LLM unavailable: ${llm.error}.` : "");
+    note.textContent =
+      "Advisory only — the scout never trades or changes auto settings. Held and recently-closed (cooling) coins are excluded." + llmNote;
+  }
+  const findings = Array.isArray(scout?.findings) ? scout.findings : [];
+  const reasons = {
+    top_mover_24h: "top mover",
+    volume_leader: "volume leader",
+    funding_extreme: "funding extreme",
+  };
+  const rows = findings
+    .slice(0, 6)
+    .map((finding) => {
+      const coin = String(finding.coin || "").toUpperCase();
+      const cross = finding.fresh_cross;
+      const crossHtml = cross
+        ? `<div class="scout-cross ${cross.direction === "short" ? "short" : "long"}">${cross.direction === "short" ? "▼" : "▲"} fresh ${cross.interval} ${cross.direction} · score ${Number(cross.score || 0).toFixed(2)}</div>`
+        : "";
+      const flags = Array.isArray(finding.flags)
+        ? finding.flags.map((flag) => `<span class="scout-flag">${flag}</span>`).join("")
+        : "";
+      return `
+        <div class="scout-row">
+          <div>
+            <div>
+              <span class="scout-coin">${coin}</span><span class="scout-reason">${reasons[finding.reason] || finding.reason || "signal"}</span>${flags}
+            </div>
+            ${crossHtml}
+          </div>
+          <div class="scout-meta">
+            <span class="${pnlClass(finding.change_24h_pct)}">${fmtPct(finding.change_24h_pct, 1)}</span>
+            <span>${fmtCompact(finding.volume_24h)} vol</span>
+          </div>
+        </div>`;
+    })
+    .join("");
+  const fresh = Array.isArray(scout?.new_listings) ? scout.new_listings : [];
+  const freshNote = fresh.length
+    ? `<div class="scout-new">NEW ${fresh.length}: ${fresh
+        .map((coin) => String(coin).toUpperCase())
+        .join(", ")} since last scan</div>`
+    : "";
+  list.innerHTML = rows
+    ? rows + freshNote
+    : `<div class="scout-empty">${scout?.last_error ? "No findings — the last scan errored (see note below)." : "No qualifying movers this scan."}</div>${freshNote}`;
+}
+
+function renderCandidates(auto) {
+  const box = $("#autoCandidates");
+  if (!auto || !["NEW", "EVERY"].includes(auto.coin)) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const listings = auto.new_listings || null;
+  const coins = Array.isArray(listings?.coins) ? listings.coins : [];
+  const pending = Number(listings?.pending || 0);
+  $("#autoCandidateMeta").textContent = listings
+    ? `${coins.length} in window${pending ? ` · ${pending} scanning` : ""}`
+    : "waiting for first scan";
+  if (!coins.length) {
+    $("#autoCandidateList").innerHTML = `<div class="candidate-empty">${
+      pending
+        ? `Scanning ${pending} market${pending === 1 ? "" : "s"} for listing dates…`
+        : "No perps listed in the last 60 days meet the volume filter."
+    }</div>`;
+    return;
+  }
+  $("#autoCandidateList").innerHTML = coins
+    .map(
+      (row) => `<div class="candidate-row"><strong>${row.coin}</strong><span>${Number(
+        row.age_days
+      ).toFixed(1)}d old</span></div>`
+    )
+    .join("");
+}
+
+function autoSaveFailed(error) {
+  const fresh = error.payload?.auto;
+  if (fresh) {
+    // The settings on this page are older than the server's copy. Drop focus
+    // so renderAuto repaints every control, not just the unfocused ones.
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+    S.auto = fresh;
+    renderAuto();
+  }
+  showToast(error.message, "error");
 }
 
 async function toggleAuto() {
@@ -625,22 +1347,25 @@ async function toggleAuto() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         enabled,
-        coin: $("#autoCoin").value || "DEX",
+        coin: $("#autoCoin").value || "EVERY",
         strategy: $("#autoStrategy").value || "ema",
-        interval: "1m",
+        sizing: $("#autoSizing").value || "normal",
+        interval: $("#autoInterval").value || "1m",
+        max_drawdown_pct: parseNumber($("#autoDrawdown").value),
+        revision: S.auto?.revision ?? 0,
       }),
     });
     S.auto = data.auto || S.auto;
     if (data.state) applyState(data.state);
     showToast(
       enabled
-        ? `Auto desk running on ${AUTO_UNIVERSE_NAMES[S.auto?.coin] || S.auto?.coin} · full 3x paper size.`
+        ? `Auto desk running on ${AUTO_UNIVERSE_NAMES[S.auto?.coin] || S.auto?.coin} · risk-capped paper size (max 3x).`
         : "Auto desk paused. Existing positions stay open.",
       "success"
     );
     refreshState();
   } catch (error) {
-    showToast(error.message, "error");
+    autoSaveFailed(error);
   } finally {
     S.autoBusy = false;
     renderAuto();
@@ -649,15 +1374,26 @@ async function toggleAuto() {
 
 async function autoSettingsChanged() {
   if (S.autoBusy) return;
-  const coin = $("#autoCoin").value || "DEX";
+  const coin = $("#autoCoin").value || "EVERY";
   const strategy = $("#autoStrategy").value || "ema";
+  const sizing = $("#autoSizing").value || "normal";
+  const interval = $("#autoInterval").value || "1m";
+  const maxDrawdown = parseNumber($("#autoDrawdown").value);
   const enabled = Boolean(S.auto?.enabled);
   S.autoBusy = true;
   try {
     const data = await api("/api/auto", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ enabled, coin, strategy, interval: "1m" }),
+      body: JSON.stringify({
+        enabled,
+        coin,
+        strategy,
+        sizing,
+        interval,
+        max_drawdown_pct: maxDrawdown,
+        revision: S.auto?.revision ?? 0,
+      }),
     });
     S.auto = data.auto || S.auto;
     if (data.state) applyState(data.state);
@@ -666,6 +1402,39 @@ async function autoSettingsChanged() {
         ? `Auto desk now scanning ${AUTO_UNIVERSE_NAMES[coin] || coin} with ${AUTO_STRATEGY_NAMES[strategy] || strategy}.`
         : "Saved. Toggle Auto desk to run this setup.",
       "success"
+    );
+    refreshState();
+  } catch (error) {
+    autoSaveFailed(error);
+  } finally {
+    S.autoBusy = false;
+    renderAuto();
+  }
+}
+
+async function killSwitch() {
+  if (S.autoBusy) return;
+  const confirmed = window.confirm(
+    "Kill switch: pause the auto desk, cancel working limits and flatten every paper position?"
+  );
+  if (!confirmed) return;
+  S.autoBusy = true;
+  renderAuto();
+  try {
+    const data = await api("/api/kill", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ confirm: "kill" }),
+    });
+    if (data.state) applyState(data.state);
+    const closed = Array.isArray(data.closed) ? data.closed.length : 0;
+    const cancelled = Array.isArray(data.cancelled_orders) ? data.cancelled_orders.length : 0;
+    const failures = Array.isArray(data.errors) ? data.errors.length : 0;
+    showToast(
+      failures
+        ? `Auto paused. ${closed} flattened, ${failures} could not close.`
+        : `Auto paused. ${closed} position${closed === 1 ? "" : "s"} flattened, ${cancelled} order${cancelled === 1 ? "" : "s"} cancelled.`,
+      failures ? "error" : "success"
     );
     refreshState();
   } catch (error) {
@@ -861,6 +1630,7 @@ function cycleCoin(delta) {
   syncControls();
   renderAll();
   loadCandles();
+  loadFocusCandles();
 }
 
 function handleShortcut(event) {
@@ -924,6 +1694,10 @@ function handleShortcut(event) {
 function openReset() {
   closeShortcuts();
   closeTicketSheet();
+  // Capture the account revision this tab last saw. If the account moves
+  // while the modal is up (auto fill, another tab, kill switch), the
+  // server refuses the reset instead of wiping unseen state.
+  S.resetRevision = Number.isFinite(S.state?.revision) ? S.state.revision : null;
   $("#resetModal").hidden = false;
   $("#confirmReset").focus();
 }
@@ -935,16 +1709,26 @@ async function resetAccount() {
   button.disabled = true;
   button.textContent = "Resetting…";
   try {
+    const body = { confirm: "reset" };
+    if (S.resetRevision !== null) body.revision = S.resetRevision;
     const data = await api("/api/reset", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ confirm: "reset" }),
+      body: JSON.stringify(body),
     });
     if (data.state) applyState(data.state);
     closeReset();
     showToast("Paper account reset to $10,000.", "success");
   } catch (error) {
-    showToast(error.message, "error");
+    // Stale tab: refresh to the live account and never imply the reset ran.
+    const freshRevision = error.payload?.revision;
+    if (Number.isFinite(freshRevision)) S.resetRevision = freshRevision;
+    closeReset();
+    refreshState();
+    showToast(
+      `${error.message} Nothing was reset.`,
+      "error"
+    );
   } finally {
     button.disabled = false;
     button.textContent = "Reset paper account";
@@ -1202,22 +1986,210 @@ class CandleChart {
   }
 }
 
+class FocusChart {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d");
+    this.data = [];
+    this.minutes = 15;
+    this.w = 0;
+    this.h = 0;
+    this.pad = { top: 12, right: 58, bottom: 22, left: 8 };
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(canvas.parentElement);
+    this.resize();
+  }
+
+  resize() {
+    const rect = this.canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = window.devicePixelRatio || 1;
+    this.w = rect.width;
+    this.h = rect.height;
+    const width = Math.round(rect.width * dpr);
+    const height = Math.round(rect.height * dpr);
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width;
+      this.canvas.height = height;
+    }
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    this.draw();
+  }
+
+  setData(data, minutes) {
+    this.data = Array.isArray(data) ? data : [];
+    this.minutes = Number(minutes) || 15;
+    this.draw();
+  }
+
+  draw() {
+    const { ctx, w, h, pad } = this;
+    if (!w || !h) return;
+    ctx.clearRect(0, 0, w, h);
+    const data = this.data.slice(-this.minutes);
+    if (!data.length) return;
+
+    const plotW = w - pad.left - pad.right;
+    const plotH = h - pad.top - pad.bottom;
+    const volumeH = plotH * 0.16;
+    const priceH = plotH - volumeH - 10;
+    if (plotW <= 0 || priceH <= 0) return;
+
+    let min = Math.min(...data.map((c) => c.low));
+    let max = Math.max(...data.map((c) => c.high));
+    const padding = (max - min || max * 0.001 || 1) * 0.08;
+    min -= padding;
+    max += padding;
+    const y = (price) => pad.top + ((max - price) / (max - min)) * priceH;
+    const volumeTop = pad.top + priceH + 10;
+
+    ctx.font = '9px "SFMono-Regular", "Cascadia Code", Consolas, monospace';
+    ctx.textBaseline = "middle";
+    ctx.strokeStyle = "rgba(148,163,184,0.075)";
+    ctx.lineWidth = 1;
+    for (let i = 0; i <= 4; i += 1) {
+      const gy = pad.top + (priceH * i) / 4;
+      ctx.beginPath();
+      ctx.moveTo(pad.left, gy);
+      ctx.lineTo(w - pad.right, gy);
+      ctx.stroke();
+      const price = max - ((max - min) * i) / 4;
+      ctx.fillStyle = "#5c6a7d";
+      ctx.textAlign = "left";
+      ctx.fillText(fmtPrice(price), w - pad.right + 7, gy);
+    }
+
+    const slot = plotW / data.length;
+    const bodyWidth = Math.max(3, Math.min(48, slot * 0.62));
+    const maxVolume = Math.max(...data.map((c) => c.volume), 1);
+    const last = data[data.length - 1];
+    const lastTs = new Date(last.t).getTime();
+    const live = Number.isFinite(lastTs) && Date.now() - lastTs < 60_000;
+
+    if (live) {
+      ctx.fillStyle = "rgba(148,163,184,0.055)";
+      ctx.fillRect(pad.left + slot * (data.length - 1), pad.top, slot, plotH);
+    }
+
+    for (let i = 0; i < data.length; i += 1) {
+      const candle = data[i];
+      const cx = pad.left + slot * (i + 0.5);
+      const up = candle.close >= candle.open;
+      const color = up ? "#4ade80" : "#fb7185";
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(cx, y(candle.high));
+      ctx.lineTo(cx, y(candle.low));
+      ctx.stroke();
+
+      const openY = y(candle.open);
+      const closeY = y(candle.close);
+      const top = Math.min(openY, closeY);
+      const height = Math.max(1.5, Math.abs(closeY - openY));
+      ctx.fillStyle = up ? "rgba(74,222,128,0.9)" : "rgba(251,113,133,0.9)";
+      ctx.fillRect(cx - bodyWidth / 2, top, bodyWidth, height);
+
+      const volHeight = (candle.volume / maxVolume) * volumeH;
+      ctx.fillStyle = up ? "rgba(74,222,128,0.18)" : "rgba(251,113,133,0.18)";
+      ctx.fillRect(cx - bodyWidth / 2, volumeTop + volumeH - volHeight, bodyWidth, volHeight);
+    }
+
+    const lastY = y(last.close);
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = "rgba(103,232,249,0.42)";
+    ctx.beginPath();
+    ctx.moveTo(pad.left, lastY);
+    ctx.lineTo(w - pad.right, lastY);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = "rgba(15,23,32,0.96)";
+    ctx.strokeStyle = "rgba(103,232,249,0.45)";
+    this.roundRect(w - pad.right + 2, lastY - 9, pad.right - 6, 18, 4);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = "#67e8f9";
+    ctx.textAlign = "center";
+    ctx.fillText(fmtPrice(last.close), w - pad.right / 2 + 1, lastY);
+
+    const lastX = pad.left + slot * (data.length - 0.5);
+    ctx.fillStyle = last.close >= last.open ? "#4ade80" : "#fb7185";
+    ctx.beginPath();
+    ctx.arc(lastX, lastY, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+
+    const ticks = Math.min(3, data.length);
+    for (let i = 0; i < ticks; i += 1) {
+      const index = Math.round((i / Math.max(1, ticks - 1)) * (data.length - 1));
+      const gx = pad.left + slot * (index + 0.5);
+      ctx.fillStyle = "#5c6a7d";
+      ctx.textAlign = "center";
+      ctx.fillText(this.timeLabel(data[index].t), gx, h - 9);
+    }
+  }
+
+  timeLabel(timestamp) {
+    const date = new Date(timestamp);
+    if (Number.isNaN(date.getTime())) return "—";
+    return date.toISOString().slice(11, 16);
+  }
+
+  roundRect(x, y, width, height, radius) {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(x + width, y, x + width, y + height, radius);
+    ctx.arcTo(x + width, y + height, x, y + height, radius);
+    ctx.arcTo(x, y + height, x, y, radius);
+    ctx.arcTo(x, y, x + width, y, radius);
+    ctx.closePath();
+  }
+}
+
 // -- boot ------------------------------------------------------------------
 
 function init() {
   buildControls();
   bindEvents();
   chart = new CandleChart($("#chart"), $("#chartTooltip"));
+  focusChart = new FocusChart($("#focusChart"));
+  initNotify();
   syncControls();
   renderTicket();
+  renderHeartbeat();
   refreshState();
   loadCandles();
-  setInterval(() => {
-    if (!document.hidden) refreshState();
-  }, 5000);
+  loadFocusCandles();
+  setInterval(renderHeartbeat, 1000);
+  // Keep polling in the background: the server/auto desk runs headless
+  // regardless, and this page must not go blind (or false-OFFLINE) just
+  // because the tab lost focus. Slower cadence while hidden; the
+  // visibilitychange handler below refreshes immediately on return.
+  const pollState = () => {
+    refreshState();
+    setTimeout(pollState, document.hidden ? 30000 : 5000);
+  };
+  pollState();
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      refreshState();
+      renderHeartbeat();
+      loadCandles();
+      loadFocusCandles();
+    }
+  });
+  window.addEventListener("online", () => {
+    refreshState();
+    renderHeartbeat();
+    loadFocusCandles();
+  });
+  window.addEventListener("offline", renderHeartbeat);
   setInterval(() => {
     if (!document.hidden) loadCandles();
   }, 30000);
+  setInterval(() => {
+    if (!document.hidden) loadFocusCandles();
+  }, 15000);
 }
 
 init();
